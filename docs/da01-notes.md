@@ -1,10 +1,11 @@
-# DA01 / DM814X target notes (unverified, in progress)
+# DA01 / DM814X target notes
 
-This branch tracks an attempt to run OpenEntune on a **different, unverified**
-Entune 2.0 unit: Model ID `13TDANNA-DA01`, Hard No. `86100-08051` (2015 Sienna
-Limited Premium w/ JBL), CPU **single Cortex-A8 @720MHz (TI DM814X)** —
-different from the project's verified reference target (`13TDANNA-DA11`,
-dual Cortex-A15 DRA74x/Jacinto 6). This model ID does not appear in
+This branch (`target/entune-2.0-da01`) tracks running OpenEntune on a
+**different, previously-unverified** Entune 2.0 unit: Model ID
+`13TDANNA-DA01`, Hard No. `86100-08051` (2015 Toyota Sienna Limited Premium
+w/ JBL), CPU **single Cortex-A8 @720MHz (TI DM814X)** — different from the
+project's verified reference target (`13TDANNA-DA11`, dual Cortex-A15
+DRA74x/Jacinto 6). This model ID does not appear in
 [entune-2.0-models.md](entune-2.0-models.md)'s confirmed DRA74x family list.
 
 Shared with the reference unit, confirmed via direct hardware probing:
@@ -19,36 +20,92 @@ just a firmware revision — it resolved to only 1465 GOT slots (vs. the DA11
 reference's 1485+8 extra) and is missing ~12 symbols the reference build
 expects (PMU enable/disable, `init_affinity`, `SdsDrv_GetEMMCCSDInfo`, and
 five `CPfDRecShareMem<...>::StorageDataMain` telemetry template
-instantiations). Its `_sys_GetPno` offset is `0x68608`, not the DA11
-reference's hardcoded `0x6a584` -- an ~0x1F7C shift, much larger than the
-`-0x10` shift OpenEntune's own code documents between pre-0167/0167 firmware
-of the *same* DA11 hardware.
+instantiations). Its `_sys_GetPno`/`OFF_GETPNO` offset is `0x68608`, not the
+DA11 reference's hardcoded `0x6a584`. `vehicle.exe`'s internal listener
+table also lives at a different address: `REG_COUNT=0x14560c`,
+`REG_BASE=0x145610` (9 entries), not the DA11 reference's `0x14a7a4`/
+`0x14a7a8` — found by scanning the process's live `/proc/<pid>/as` for the
+table's shape (a standalone diagnostic tool, `regscan.c`, no van trip
+needed for later changes once this was known).
 
-## Status
+## Status: working on hardware
 
-- Stock `entune-menu` v0.1.2 (built for DA11) launches on this unit but
-  `acua_init()` fails immediately: `return 1`, no crash dialog, caught by the
-  existing `ACUA_GUARD_BEGIN/END` signal guard around GOT-patching/ACUA
-  calls. Root cause: the baked-in `acua_gotfix_table.c` and `OFF_GETPNO` are
-  specific to the DA11 reference library's binary layout and don't map
-  correctly onto this unit's library.
-- This branch swaps in a GOT table regenerated from this unit's own
-  `libacua.so` via `scripts/gen-acua-gotfix.py` (unchanged script, no new
-  capability) and the corrected `OFF_GETPNO`. Also retargets
-  `scripts/build-tools.sh`'s `ARCHFLAGS` to Cortex-A8 (no VFPv4/FMA) since
-  `entune-menu` has no NEON intrinsics itself, so this is a formality for
-  this one binary, not yet a fix for anything performance-sensitive.
-- **Not yet built or tested on hardware** -- toolchain is being set up.
-- **Untouched and untested**: `openentuned`, `aa-app`, `cp-app`. These would
-  need the same ACUA fix, and separately carry the real open question this
-  effort hasn't answered yet: whether a single 720MHz Cortex-A8 core can
-  decode real-time video, since OpenEntune's software H.264 path is tuned for
-  dual Cortex-A15/NEON-VFPv4.
+- **`entune-menu` runs correctly** — the stock-replacement USB menu renders,
+  SYSTEM INFO and IDENTITY pages work, confirmed via photos on the real
+  unit. Both ACUA fixes above (GOT table + vehicle.exe listener table) are
+  verified correct for this unit.
+- **`openentuned` (the platform daemon) runs successfully** — ACUA takeover,
+  Screen registration, and the "Run OpenEntune from USB" launch flow
+  (`entune-menu`'s built-in `BTN_MAIN_RUN` → `launch_from_usb()`) all work;
+  confirmed stable and still running ~90s after launch via `pidin ar`, no
+  crash. SSH (`dropbear`) also starts successfully. Tested with no phone
+  connected.
+- **`aa-app` (Android Auto) and `cp-app` (CarPlay) build clean** for this
+  CPU/ABI and are bundled in the smoke-test package, but **not yet tested
+  with a real phone** — see "Open question" below.
+- **Backup Unit (`backup.sh` + `entune-bootslot`) fully works** — full eMMC
+  dump, boot-slot backup, and logs all complete successfully on this unit.
+  One pre-existing, non-DA01-specific build-script bug was found and fixed
+  along the way (see "Build fixes" below); backup.sh's QSPI NOR dump also
+  fails on this unit (`/dev/mem` "Server fault on msg pass" at that
+  address), but that's non-fatal and doesn't block a successful backup.
+  **Retained Accessory Power timeout is a real risk**: a backup run during
+  engine-off idle got cut mid-dump twice; running with the engine on let it
+  complete. Run Backup Unit with the engine running.
+- **Known limitation**: this unit exposes only **one physical USB port**,
+  so testing a real phone (which needs both the OpenEntune boot stick and
+  the phone connected at once) requires a basic USB-A hub plugged into
+  that port — `aa-app` already filters its USB hub view to AOAP-only
+  devices for exactly this case (see `docs/entune-2.0.md`'s "USB and
+  Android Auto transport" section). A laptop USB-C dock/Thunderbolt dock
+  is the wrong tool here — those need real USB-C/PD or Thunderbolt host
+  negotiation a plain embedded USB-A host can't provide. A cheap generic
+  USB-A hub (no display/dock logic) is the right one.
+
+## Open question (unresolved)
+
+The real question this whole effort set out to answer is still untested:
+**can a single 720MHz Cortex-A8 core decode real-time H.264 fast enough for
+live Android Auto/CarPlay video?** OpenEntune's software decode path
+(`libavc`, AOSP's H.264 decoder) is tuned for dual Cortex-A15/NEON-VFPv4.
+Encouraging sign so far: `libavc`'s hand-written NEON assembly kernels are
+named `_a9`/`_a9q` (Cortex-A9-class NEON, not VFPv4/FMA-specific) and
+assemble cleanly under plain `-mfpu=neon` — so there's no hard
+instruction-compatibility wall, but that says nothing about real-time
+throughput. `screen_video.cpp`'s `numCores()` already has an
+`AA_VIDEO_CORES=1` env override ready for single-core testing. This needs
+an actual phone connected (via a USB hub, see above) to answer.
+
+## Build fixes made along the way (not DA01-specific)
+
+Found and fixed two real, pre-existing bugs in the upstream build scripts,
+both environment-contamination issues that would likely affect anyone
+building fresh (not specific to this target):
+
+- `scripts/build-protobuf.sh`'s host `protoc` build inherited the ARM
+  cross-compiler and cross-binutils `PATH` from `scripts/env.sh`, producing
+  a broken host `protoc`. Fixed with an explicit native-compiler override
+  and a `PATH` with the QNX host bin dir stripped for the host-build steps.
+- `scripts/build-aasdk.sh`'s protobuf-generation step piped `protoc`'s
+  output through `grep ... || true`, masking real failures from `set -e`
+  and silently stamping a broken/empty generation as done. Fixed by
+  redirecting stderr to a file and grepping that separately.
+
+## Build setup
+
+Cross-compiling happens on a Proxmox LXC (`openentune-build`, 102) using
+`luka-dev/qnx65-armv7-toolchain` (no proprietary QNX SDP needed). Every
+`build-*.sh` script's `ARCHFLAGS` was retargeted from the reference's
+`-mcpu=cortex-a15 -mtune=cortex-a15 -mfpu=neon-vfpv4` to
+`-mcpu=cortex-a8 -mtune=cortex-a8 -mfpu=neon` for this CPU.
 
 ## Why a fork, not a PR (yet)
 
-This is exploratory, unit-specific, and unverified. If it ends up working,
-the natural upstream shape is probably a per-model config (something like the
-existing pre-0167/0167 `IpodStockLayout`-style runtime table, generalized to
-GOT offset + table selection) rather than a hardcoded second target -- that's
-a design decision for the upstream maintainer, not something to presume here.
+This is unit-specific. If it ends up working end-to-end (including the
+real-time video question above), the natural upstream shape is probably a
+per-model config (something like the existing pre-0167/0167
+`IpodStockLayout`-style runtime table, generalized to GOT offset + table
+selection + CPU flags) rather than a hardcoded second target — that's a
+design decision for the upstream maintainer, not something to presume here.
+The two build-script bug fixes above are generic and could be upstreamed
+independently of anything DA01-specific.

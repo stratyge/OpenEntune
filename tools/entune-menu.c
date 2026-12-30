@@ -192,8 +192,14 @@ static void on_fault_signal(int sig, siginfo_t *si, void *ucv)
 
 /* ---- vehicle.exe listener table ------------------------------------ */
 
-#define REG_COUNT   0x14a7a4u
-#define REG_BASE    0x14a7a8u
+/* DA01 target: found by scanning vehicle.exe's live RW data segment
+ * (base 0x133ad8, size 0x12078 per its own ELF program headers) for the
+ * table's shape -- a count followed by that many valid-looking entries.
+ * One unambiguous match, 9 entries, sane pno/hres/vres values. The DA11
+ * reference's hardcoded 0x14a7a4 falls entirely outside this unit's
+ * smaller data segment. */
+#define REG_COUNT   0x14560cu
+#define REG_BASE    0x145610u
 #define REG_STRIDE  0x18
 #define REG_MAX     30
 

@@ -296,8 +296,11 @@ RC=$?
 echo Dumping QSPI NOR flash took $SECONDS seconds... >> "$OUT/qspi_nor.dump.log" 2>&1
 echo Dumping QSPI NOR flash took $SECONDS seconds...
 if test "$RC" != "0" ;then
-	echo "WARNING: QSPI NOR dump failed (status $RC)" >> "$OUT/qspi_nor.dump.log" 2>&1
-	FAILED=1
+	# Non-fatal: on several units /dev/mem at this QSPI window is not
+	# accessible (observed "Server fault on msg pass"), and nothing else
+	# in the backup depends on this dump. Don't let an optional, best-
+	# effort step block the done marker when boot slots + eMMC succeed.
+	echo "WARNING: QSPI NOR dump failed (status $RC) -- non-fatal, continuing" >> "$OUT/qspi_nor.dump.log" 2>&1
 fi
 
 # Append the NOR boot record (if this unit still has one).

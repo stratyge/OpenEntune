@@ -29,8 +29,18 @@ if [ ! -f "$SRC/CMakeLists.txt" ]; then
 fi
 
 echo "==> configuring host protobuf ($HOST_BUILD)"
-cmake -S "$SRC" -B "$HOST_BUILD" -G Ninja \
+# scripts/env.sh exports CC/CXX as the ARM cross-compiler, and prepends
+# $QNX_HOST/usr/bin (which may hold plain-named as/ld/etc. symlinks pointed
+# at the ARM cross-binutils) to PATH for the whole shell session. Without
+# both an explicit compiler override and a clean PATH here, this *host*
+# protoc build picks up the cross toolchain -- either producing an ARM
+# protoc the host can't execute ("Exec format error"), or failing with
+# "as: unrecognized option '--64'" when host cc hands off to the wrong as.
+HOST_PATH=$(printf '%s\n' "$PATH" | tr ':' '\n' | grep -vF "$QNX_HOST/usr/bin" | paste -sd: -)
+env PATH="$HOST_PATH" cmake -S "$SRC" -B "$HOST_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=/usr/bin/cc \
+    -DCMAKE_CXX_COMPILER=/usr/bin/c++ \
     -DCMAKE_INSTALL_PREFIX="$OPENENTUNE_BUILD/host" \
     -Dprotobuf_BUILD_TESTS=OFF \
     -Dprotobuf_BUILD_CONFORMANCE=OFF \
@@ -40,8 +50,8 @@ cmake -S "$SRC" -B "$HOST_BUILD" -G Ninja \
     -Dprotobuf_BUILD_SHARED_LIBS=OFF
 
 echo "==> building host protobuf"
-cmake --build "$HOST_BUILD" -j "$JOBS"
-cmake --install "$HOST_BUILD"
+env PATH="$HOST_PATH" cmake --build "$HOST_BUILD" -j "$JOBS"
+env PATH="$HOST_PATH" cmake --install "$HOST_BUILD"
 
 echo "==> configuring target protobuf ($TARGET_BUILD)"
 cmake -S "$SRC" -B "$TARGET_BUILD" -G Ninja \

@@ -42,7 +42,8 @@
 #define SIDE_PROG1 0xaau
 #define SIDE_PROG2 0x55u
 
-#define OFF_SYS_GET_PNO 0x6a584u
+/* DA01 target value; see docs/da01-notes.md. DA11 reference: 0x6a584u. */
+#define OFF_SYS_GET_PNO 0x68608u
 
 #define LOADJUDGE_PAGE 0x9fe1d000ull
 #define LOADJUDGE_OFF 0xec4u

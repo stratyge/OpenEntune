@@ -126,7 +126,8 @@
 #include "acua_gotfix.h"
 #include "oe_font.h"
 
-#define OFF_GETPNO  0x6a584u   /* _sys_GetPno st_value (file offset) */
+/* DA01 target value; see docs/da01-notes.md. DA11 reference: 0x6a584u. */
+#define OFF_GETPNO  0x68608u   /* _sys_GetPno st_value (file offset) */
 
 #define CMD_TOUCH   0x80000040u
 #define CMD_KEY     0x80000041u   /* "Key" group: the physical buttons */
@@ -730,8 +731,10 @@ static void render(unsigned short pno)
 
 /* ---- native listener table ------------------------------------------ */
 
-#define REG_COUNT   0x14a7a4u   /* u16 entry count in vehicle.exe */
-#define REG_BASE    0x14a7a8u   /* 30 records, stride 0x18 */
+/* DA01 target values; see docs/da01-notes.md. DA11 reference had
+ * 0x14a7a4/0x14a7a8. */
+#define REG_COUNT   0x14560cu   /* u16 entry count in vehicle.exe */
+#define REG_BASE    0x145610u   /* 30 records, stride 0x18 */
 #define REG_STRIDE  0x18
 #define REG_MAX     30
 #define SNAP_PATH   "/tmp/touch_regs.bak"

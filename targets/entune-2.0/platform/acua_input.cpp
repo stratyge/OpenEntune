@@ -35,11 +35,13 @@ constexpr unsigned kAcuaCmdKey = 0x80000041u;
 constexpr unsigned short kAcuaMsgTouch = 0x210;
 constexpr unsigned short kAcuaRcvSize = 0x410;
 constexpr unsigned short kAcuaPno = 0x7f03;
-constexpr unsigned kAcuaRegCount = 0x14a7a4u;
-constexpr unsigned kAcuaRegBase = 0x14a7a8u;
+/* DA01 target values; see docs/da01-notes.md. DA11 reference had
+ * 0x14a7a4/0x14a7a8/0x6a584u. */
+constexpr unsigned kAcuaRegCount = 0x14560cu;
+constexpr unsigned kAcuaRegBase = 0x145610u;
 constexpr int kAcuaRegStride = 0x18;
 constexpr int kAcuaRegMax = 30;
-constexpr unsigned kAcuaOffGetPno = 0x6a584u;
+constexpr unsigned kAcuaOffGetPno = 0x68608u;
 constexpr const char *kAcuaSnapPath = "/tmp/touch_regs.bak";
 
 struct AcuaRegEntry {

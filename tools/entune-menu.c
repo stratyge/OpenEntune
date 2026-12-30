@@ -59,7 +59,12 @@
 #include "oe_draw.h"
 #include "openentune/Logging.h"
 
-#define OFF_GETPNO      0x6a584u
+/* DA01 (DM814X, single Cortex-A8) target: offset of _sys_GetPno within this
+ * unit's libacua.so, read directly from its dynamic symbol table (readelf
+ * -sD). The DA11 reference value (0x6a584) does not apply here -- this
+ * unit's libacua.so is a different build (distinct telemetry/PMU symbol
+ * set), not just a firmware revision shift like the 0167 case. */
+#define OFF_GETPNO      0x68608u
 #define CMD_TOUCH       0x80000040u
 #define MSG_TOUCH       0x210
 #define RCV_SIZE        0x410

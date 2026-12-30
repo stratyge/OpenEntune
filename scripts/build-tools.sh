@@ -16,7 +16,10 @@ CC=${CC:-ntoarmv7-gcc}
 AR=${AR:-ntoarmv7-ar}
 OUT=${TOOLS_OUT:-$OPENENTUNE_BUILD/tools}
 PREFIX=$OPENENTUNE_PREFIX
-ARCHFLAGS="-mcpu=cortex-a15 -mtune=cortex-a15 -mfpu=neon-vfpv4 -mfloat-abi=softfp"
+# DA01 (DM814X) target: single Cortex-A8, no VFPv4/FMA. entune-menu itself
+# has no NEON intrinsics, so this is a safety formality here, not yet a
+# fix for anything performance-sensitive (aa-app/cp-app are untouched).
+ARCHFLAGS="-mcpu=cortex-a8 -mtune=cortex-a8 -mfpu=neon -mfloat-abi=softfp"
 
 # Make sure the libscreen link stub exists.
 if [ ! -f "$PREFIX/lib/libscreen.so" ]; then

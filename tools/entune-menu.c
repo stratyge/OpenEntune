@@ -817,6 +817,7 @@ static int g_backup_shown_pct;
 static char g_backup_state[16];
 static char g_backup_msg[128];
 static char g_backup_out_status[256];
+static char g_backup_log_tail[160];
 static char g_result_state[16];
 static char g_result_msg[128];
 static char g_result_out[256];
@@ -961,6 +962,12 @@ static void poll_backup_progress(void)
 {
     char state[16], msg[128], out[256];
     int pct;
+    /* The status file only gets a new line at coarse script milestones, and
+     * on this unit we've seen it never update at all. Always refresh from
+     * the raw script log too, so a wedged/early-stuck backup.sh is visible
+     * on screen even with zero status-file writes -- every echo in the
+     * script lands here unbuffered, well before any milestone is reached. */
+    last_log_line(g_backup_log_tail, sizeof(g_backup_log_tail));
     if (read_backup_status(state, sizeof(state), &pct, msg, sizeof(msg),
                            out, sizeof(out)) == 0) {
         if (strcmp(state, g_backup_state) != 0 ||
@@ -2385,6 +2392,7 @@ static void start_backup(void)
     g_backup_msg[0] = '\0';
     g_backup_out_status[0] = '\0';
     g_backup_shown_pct = 0;
+    g_backup_log_tail[0] = '\0';
     g_backup_start_ms = now_ms();
     g_backup_child = -1;
 
@@ -3253,6 +3261,11 @@ static void draw_backup(canvas_t *cv)
              secs / 60, secs % 60);
     draw_text(cv, 48, 288, 2, elapsed, rgb(178, 208, 235));
 
+    draw_text_clipped(cv, 48, 316, 2, 704,
+                      g_backup_log_tail[0] ? g_backup_log_tail :
+                                             "(no script output yet)",
+                      rgb(140, 160, 180));
+
     draw_text_clipped(cv, 48, 344, 2, 704,
                       "WRITES IDENTITY, LOGS, RAM, NOR AND EMMC (~4 GB).",
                       rgb(165, 182, 200));
@@ -3761,11 +3774,13 @@ int main(int argc, char **argv)
         if (g_screen == SCR_BACKUP && g_backup_child > 0) {
             if (now - last_status_poll >= 200) {
                 int oldpct = g_backup_shown_pct;
-                char oldmsg[128];
+                char oldmsg[128], oldtail[160];
                 snprintf(oldmsg, sizeof(oldmsg), "%s", g_backup_msg);
+                snprintf(oldtail, sizeof(oldtail), "%s", g_backup_log_tail);
                 poll_backup_progress();
                 if (oldpct != g_backup_shown_pct ||
-                    strcmp(oldmsg, g_backup_msg) != 0)
+                    strcmp(oldmsg, g_backup_msg) != 0 ||
+                    strcmp(oldtail, g_backup_log_tail) != 0)
                     dirty = 1;
                 last_status_poll = now;
             }

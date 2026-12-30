@@ -29,6 +29,8 @@ LC_ALL=C
 LANG=C
 export LC_ALL LANG
 
+echo "backup.sh starting, pid $$, args: $*"
+
 ROOT=${1:-/fs/U0}
 STATUS=${2:-/tmp/entune-backup.status}
 

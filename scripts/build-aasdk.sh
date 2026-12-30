@@ -63,8 +63,12 @@ mkdir -p "$OUT/gen" "$OUT/obj/proto" "$OUT/obj/aasdk"
 if [ ! -f "$OUT/gen/.stamp" ]; then
 	echo "==> generating aap_protobuf"
 	find "$AASDK_SRC/protobuf" -name '*.proto' > "$OUT/protos.txt"
+	# Piping through grep masks protoc's own exit status (only grep's status
+	# reaches `set -e`/the `||`), so a broken/non-executable protoc could
+	# fail silently here and still leave .stamp written on the next line.
 	"$PROTOC" --cpp_out="$OUT/gen" -I "$AASDK_SRC/protobuf" \
-		$(cat "$OUT/protos.txt") 2>&1 | grep -v 'No syntax specified' || true
+		$(cat "$OUT/protos.txt") 2> "$OUT/protoc.err"
+	grep -v 'No syntax specified' "$OUT/protoc.err" >&2 || true
 	touch "$OUT/gen/.stamp"
 fi
 

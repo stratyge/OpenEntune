@@ -29,7 +29,11 @@ if [ ! -f "$SRC/decoder/ih264d_api.c" ]; then
 fi
 
 # CFLAGS="-march=armv7-a -mfpu=neon -mfloat-abi=softfp -O3 -fno-strict-aliasing"
-CFLAGS="-mcpu=cortex-a15 -mtune=cortex-a15 -mfpu=neon-vfpv4 -mfloat-abi=softfp -O3 -fomit-frame-pointer"
+# DA01 (DM814X) target: single Cortex-A8, no VFPv4/FMA. If any hand-written
+# NEON .s kernel below actually needs a VFPv4-only instruction, this makes
+# the assembler reject it at build time instead of faulting on real
+# hardware -- see docs/da01-notes.md.
+CFLAGS="-mcpu=cortex-a8 -mtune=cortex-a8 -mfpu=neon -mfloat-abi=softfp -O3 -fomit-frame-pointer"
 DEFS="-DARMV7 -DDEFAULT_ARCH=D_ARCH_ARM_A9Q -DMD5_DISABLE ${EXTRA_DEFS:-}"
 INCS="-I$COMPAT -I$SRC -I$SRC/common -I$SRC/common/arm -I$SRC/decoder -I$SRC/decoder/arm"
 

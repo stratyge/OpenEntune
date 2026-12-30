@@ -37,7 +37,22 @@ status() {
 }
 
 # The stock Panasonic crash handler hard-resets the unit if a tool crashes.
-slay -f dumper 2>/dev/null
+# slay can block if "dumper" is wedged in an uninterruptible state, so give
+# it a hard 10s budget rather than letting it stall the whole backup with
+# no visible progress.
+status "RUNNING|1|STOPPING CRASH HANDLER|$ROOT"
+slay -f dumper 2>/dev/null &
+SLAY_PID=$!
+SLAY_WAIT=0
+while kill -0 "$SLAY_PID" 2>/dev/null ;do
+	sleep 1
+	SLAY_WAIT=$((SLAY_WAIT + 1))
+	if test "$SLAY_WAIT" -ge 10 ;then
+		echo "WARNING: slay -f dumper did not return within 10s; continuing anyway"
+		kill -9 "$SLAY_PID" 2>/dev/null
+		break
+	fi
+done
 
 if test ! -d "$ROOT" ;then
 	echo "Backup root $ROOT not found"

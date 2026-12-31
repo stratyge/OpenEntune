@@ -116,6 +116,44 @@ basic ARMv5 loads and stores, not VFP/SIMD, and not guaranteed. Changes:
 - `openentuned` no longer relaunches `cp-app` after a crash until the phone is
   unplugged.
 
+## Third phone test (2026-12-31)
+
+Pairing, TLS, carkit, iAP2 link and identification all succeed. `cp-app` then
+died with `SIGBUS` on the first `aa00` (certificate request), in
+`power_on_locked()`: it wrote to 0x48055000, the DA11 (OMAP5) GPIO2 block,
+which does not exist on DM814x. This, not alignment, was the crash. After the
+first crash the unit stayed up. It rebooted after CarPlay was started again
+from the selector with the phone still connected; that cause is not recorded.
+
+### MFi chip wiring
+
+Read from the stock `CPdrv_*` driver in `libacua.so` and its caller
+`btipod.exe` (01014E). DA01 uses SPI, not I2C:
+
+| Item | DA01 |
+|---|---|
+| Bus | `/dev/spi0` (`spi-master -d dm816x`), mode 0xb08, 75 kHz |
+| Power | GPIO3 (0x481AE000) bit 19 |
+| Reset / mode lines | GPIO3 bit 18, GPIO0 (0x48032000) bit 7 |
+| Ready (input, high) | GPIO2 (0x481AC000) bit 21 |
+| Off | 3.18 low, 0.7 low, 1 ms, 3.19 low |
+| On | 3.19 high, 50 ms, 3.18 high, 30 ms, 0.7 high then low |
+| Frame | `[reg, 0x80 set for write][length]`, then the body; wait for ready before each part; read filler 0xAA |
+
+Register numbers match the I2C version (0x10 control, 0x11/0x12 signature,
+0x20/0x21 challenge, 0x30/0x31+ certificate). `/dev/i2c2`, which DA11 uses for
+the chip, is the touch controller's bus on DA01 and must not be used.
+
+Changes, not yet run on the unit:
+
+- `MfiChip.c` drives the chip as above. It checks the pin directions first and
+  touches nothing if they differ, and restores the power state it found.
+- `cp-app --probe mfi` uses the same driver, so it is a phone-free test.
+- A chip failure ends `cp-app` with status 3. After that, or a crash,
+  `openentuned` starts CarPlay again only after an unplug, selector included.
+- Keys and pairing records go to `/fs/U0/openentune-carplay` when OpenEntune is
+  not installed on p6. They are private: keep that folder off shared copies.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

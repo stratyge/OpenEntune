@@ -1,4 +1,4 @@
-/* cp-app: Phase 1 MFi authentication-chip probe on /dev/i2c2.
+/* cp-app: MFi authentication-chip probe.
  * SPDX-License-Identifier: GPL-3.0-only
  */
 #pragma once

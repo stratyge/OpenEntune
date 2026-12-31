@@ -574,6 +574,10 @@ class AppHost {
 
   bool selectCarPlay() {
     if (childIsCp()) return true;
+    if (cpDead_) {
+      logf("selector: CarPlay stopped by a fatal error; unplug the iPhone to try again");
+      return false;
+    }
     if (child_ > 0) stopChild();
     cpFailures_ = 0;
     cpBlocked_ = false;
@@ -905,6 +909,7 @@ class AppHost {
   }
 
   void clearCpRetry(const char* why) {
+    cpDead_ = false;
     if (cpFailures_ != 0 || cpBlocked_ ||
         (needRestart_ && restartKind_ == ChildCP)) {
       vlogf("usb: %s: clearing CarPlay retry state", why);
@@ -971,9 +976,15 @@ class AppHost {
               /* A crash repeats, and each one risks taking io-usb and the
                * head unit down: one attempt per plug-in. */
               cpBlocked_ = true;
+              cpDead_ = true;
               needRestart_ = false;
               logf("app: cp-app crashed (signal %d): leaving iPhone alone until unplug",
                    WTERMSIG(status));
+            } else if (WEXITSTATUS(status) == 3) {
+              cpBlocked_ = true;
+              cpDead_ = true;
+              needRestart_ = false;
+              logf("app: cp-app could not use the MFi chip: leaving iPhone alone until unplug");
             } else if (cpFailures_ >= 6) {
               cpBlocked_ = true;
               needRestart_ = false;
@@ -1213,6 +1224,7 @@ class AppHost {
   ChildKind restartKind_ = ChildNone;
   int cpFailures_ = 0;
   bool cpBlocked_ = false;
+  bool cpDead_ = false; /* crash or no MFi chip: not even a manual retry */
   bool appleAbsent_ = false;
   bool expectAccessory_ = false;
   std::string activeKey_;

@@ -1,30 +1,49 @@
-/* cp-app: Entune 2.0 MFi authentication chip driver (/dev/i2c2 + GPIO2 bit30).
+/* cp-app: MFi authentication chip driver for 13TDANNA-DA01 (DM814x).
  * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * DA01 wires the chip to SPI (/dev/spi0), not to I2C as DA11 does.  Pins,
+ * sequence, delays and framing follow the stock CPdrv_* driver in DA01
+ * 01014E; see docs/da01-notes.md.
+ *   GPIO3.19  power            GPIO3.18, GPIO0.7  reset / mode lines
+ *   GPIO2.21  chip ready (input, high = ready)
+ * A transfer is [register | 0x80 for write][length][data], sent as a 2-byte
+ * header and then the body, each after waiting for ready.  The register map
+ * is the same as on I2C.  /dev/i2c2 is the touch controller's bus on DA01
+ * and is never opened here.
  */
 #include "mfi/MfiChip.h"
 
-#include <devctl.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/iomsg.h>
 #include <sys/mman.h>
+#include <sys/neutrino.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "core/Compat.h"
 #include "crypto/Crypto.h"
 
-static const char *kI2cPath = "/dev/i2c2";
+static const char *kSpiPath = "/dev/spi0";
 
-static const uint32_t kDcmdI2cSend = 0x80100505u;
-static const uint32_t kDcmdI2cSendRecv = 0xc0140507u;
-static const uint32_t kI2cAddrFmt7Bit = 2u;
-static const uint8_t kMfiAddress = 0x10;
+/* spi-master messages, as sent by the stock spi_*() client functions. */
+static const uint32_t kDcmdSpiGetDevInfo = 0x401c0513u;
+static const uint32_t kDcmdSpiSetCfg = 0x80080511u;
+static const uint16_t kSpiMgrId = 0xf001u;
+static const uint16_t kSpiMsgWrite = 2;
+static const uint16_t kSpiMsgExchange = 3;
+static const uint32_t kSpiDevDefault = 0xffffu;
+static const uint32_t kSpiDevFlag = 0x40000000u; /* set by stock per transfer */
+static const uint32_t kSpiMode = 0xb08u;
+static const uint32_t kSpiClockHz = 75000u;
 
 static const uint8_t kRegDeviceVersion = 0x00;
+static const uint8_t kRegDeviceId = 0x04;
 static const uint8_t kRegErrorCode = 0x05;
 static const uint8_t kRegAuthCtrl = 0x10;
 static const uint8_t kRegSigLen = 0x11;
@@ -34,35 +53,48 @@ static const uint8_t kRegChallengeData = 0x21;
 static const uint8_t kRegCertLen = 0x30;
 static const uint8_t kRegCertData = 0x31;
 
-static const uint32_t kGpio2PhysBase = 0x48055000u;
-static const uint32_t kGpio2DataOut = 0x13cu;
-static const uint32_t kGpio2ClearDataOut = 0x190u;
-static const uint32_t kGpio2SetDataOut = 0x194u;
-static const uint32_t kMfiPowerBit = (1u << 30);
+static const uint32_t kGpioBase[] = {0x48032000u, 0x481ac000u, 0x481ae000u};
+enum { BANK0, BANK2, BANK3, BANKS };
+static const uint32_t kGpioOe = 0x134u; /* 1 = input */
+static const uint32_t kGpioDataIn = 0x138u;
+static const uint32_t kGpioDataOut = 0x13cu;
+static const uint32_t kGpioClear = 0x190u;
+static const uint32_t kGpioSet = 0x194u;
+static const uint32_t kPinPower = 1u << 19;  /* GPIO3 */
+static const uint32_t kPinLineA = 1u << 18;  /* GPIO3 */
+static const uint32_t kPinLineB = 1u << 7;   /* GPIO0 */
+static const uint32_t kPinReady = 1u << 21;  /* GPIO2 */
 
-struct SendBuf {
-    uint32_t addr;
-    uint32_t fmt;
+enum { kReadyTimeoutMs = 2000, kSignTimeoutMs = 10000, kMaxBody = 128 };
+
+struct SpiInfo {
+    uint32_t device;
+    char name[16];
+    uint32_t mode;
+    uint32_t clock;
+};
+
+struct SpiMsg {
+    uint16_t type;
+    uint16_t combine_len;
+    uint16_t mgrid;
+    uint16_t subtype;
+    uint32_t device;
     uint32_t len;
-    uint32_t stop;
-    uint8_t data[2048];
 };
 
-struct SendRecvBuf {
-    uint32_t addr;
-    uint32_t fmt;
-    uint32_t send_len;
-    uint32_t recv_len;
-    uint32_t stop;
-    uint8_t data[2048];
-};
+typedef char spi_info_size[sizeof(struct SpiInfo) == 28 ? 1 : -1];
+typedef char spi_msg_size[sizeof(struct SpiMsg) == 16 ? 1 : -1];
 
 static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
 static int g_fd = -1;
-static volatile uint8_t *g_gpio;
+static uint32_t g_device;
+static volatile uint8_t *g_gpio[BANKS];
+static int g_was_on;
+static int g_failed;
 static unsigned char g_cert[1280];
 static unsigned g_certn;
-static unsigned char g_version[4];
+static unsigned char g_version[8];
 static int g_nocheck;
 static int g_last_fit = -1;
 
@@ -78,82 +110,188 @@ static uint16_t be16(const unsigned char *p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
 }
 
-static int power_on_locked(void) {
-    void *p;
-    if (g_gpio) return 0;
-    p = mmap_device_memory(0, 4096, PROT_READ | PROT_WRITE | PROT_NOCACHE, 0,
-                           kGpio2PhysBase);
-    if (p == MAP_FAILED) {
-        say("mfi: mmap GPIO2 failed: %s", strerror(errno));
+static uint32_t gpio_get(int bank, uint32_t reg) {
+    return *(volatile uint32_t *)(g_gpio[bank] + reg);
+}
+
+static void gpio_put(int bank, uint32_t pin, int high) {
+    *(volatile uint32_t *)(g_gpio[bank] + (high ? kGpioSet : kGpioClear)) = pin;
+    __sync_synchronize();
+}
+
+static void gpio_unmap_locked(void) {
+    int i;
+    for (i = 0; i < BANKS; ++i) {
+        if (g_gpio[i]) munmap_device_memory((void *)g_gpio[i], 4096);
+        g_gpio[i] = 0;
+    }
+}
+
+static int gpio_map_locked(void) {
+    int i;
+    if (g_gpio[BANK3]) return 0;
+    for (i = 0; i < BANKS; ++i) {
+        void *p = mmap_device_memory(0, 4096,
+                                     PROT_READ | PROT_WRITE | PROT_NOCACHE, 0,
+                                     kGpioBase[i]);
+        if (p == MAP_FAILED) {
+            say("mfi: mmap GPIO 0x%08x failed: %s", (unsigned)kGpioBase[i],
+                strerror(errno));
+            gpio_unmap_locked();
+            return -1;
+        }
+        g_gpio[i] = (volatile uint8_t *)p;
+    }
+    /* Stock firmware sets the directions at boot.  Anything else means this
+     * is not the wiring we know: leave every pin alone. */
+    if ((gpio_get(BANK3, kGpioOe) & (kPinPower | kPinLineA)) ||
+        (gpio_get(BANK0, kGpioOe) & kPinLineB) ||
+        !(gpio_get(BANK2, kGpioOe) & kPinReady)) {
+        say("mfi: unexpected pin directions (OE0 %08x OE2 %08x OE3 %08x): "
+            "not touching the chip",
+            (unsigned)gpio_get(BANK0, kGpioOe),
+            (unsigned)gpio_get(BANK2, kGpioOe),
+            (unsigned)gpio_get(BANK3, kGpioOe));
+        gpio_unmap_locked();
         return -1;
     }
-    g_gpio = (volatile uint8_t *)p;
-    {
-        volatile uint32_t *clear =
-            (volatile uint32_t *)(g_gpio + kGpio2ClearDataOut);
-        volatile uint32_t *set =
-            (volatile uint32_t *)(g_gpio + kGpio2SetDataOut);
-        *clear = kMfiPowerBit;
-        __sync_synchronize();
-        sleep_ms_local(50);
-        *set = kMfiPowerBit;
-        __sync_synchronize();
-        sleep_ms_local(30);
-    }
+    g_was_on = (gpio_get(BANK3, kGpioDataOut) & kPinPower) != 0;
+    sayv("mfi: chip was %s, ready pin %s", g_was_on ? "on" : "off",
+         (gpio_get(BANK2, kGpioDataIn) & kPinReady) ? "high" : "low");
     return 0;
 }
 
-static void power_off_locked(void) {
-    if (!g_gpio) return;
-    {
-        volatile uint32_t *clear =
-            (volatile uint32_t *)(g_gpio + kGpio2ClearDataOut);
-        *clear = kMfiPowerBit;
-        __sync_synchronize();
-        sleep_ms_local(10);
+static void chip_off_locked(void) {
+    gpio_put(BANK3, kPinLineA, 0);
+    gpio_put(BANK0, kPinLineB, 0);
+    sleep_ms_local(1);
+    gpio_put(BANK3, kPinPower, 0);
+}
+
+static void chip_on_locked(void) {
+    gpio_put(BANK3, kPinPower, 1);
+    sleep_ms_local(50);
+    gpio_put(BANK3, kPinLineA, 1);
+    sleep_ms_local(30);
+    gpio_put(BANK0, kPinLineB, 1);
+    gpio_put(BANK0, kPinLineB, 0);
+}
+
+static void chip_reset_locked(void) {
+    chip_off_locked();
+    sleep_ms_local(50);
+    chip_on_locked();
+}
+
+/* Stock iPod support shares the chip, so hand it back as it was found. */
+static void chip_release_locked(void) {
+    if (!g_gpio[BANK3]) return;
+    if (!g_was_on) chip_off_locked();
+    gpio_unmap_locked();
+}
+
+static int wait_ready_locked(void) {
+    const long long t0 = ms_now();
+    if (!g_gpio[BANK2]) return -1;
+    do {
+        sleep_ms_local(1);
+        if (gpio_get(BANK2, kGpioDataIn) & kPinReady) return 0;
+    } while (ms_now() - t0 < kReadyTimeoutMs);
+    return -1;
+}
+
+static int spi_devctl(uint32_t dcmd, uint32_t nbytes, uint32_t *device,
+                      void *in, size_t inn, void *out, size_t outn) {
+    io_devctl_t msg;
+    iov_t siov[3], riov[2];
+    memset(&msg, 0, sizeof(msg));
+    msg.i.type = _IO_DEVCTL;
+    msg.i.combine_len = (uint16_t)(sizeof(msg.i) + (in ? 4 + inn : 0));
+    msg.i.dcmd = (int32_t)dcmd;
+    msg.i.nbytes = (int32_t)nbytes;
+    SETIOV(&siov[0], &msg.i, sizeof(msg.i));
+    SETIOV(&siov[1], device, 4);
+    SETIOV(&siov[2], in, inn);
+    SETIOV(&riov[0], &msg.o, sizeof(msg.o));
+    SETIOV(&riov[1], out, outn);
+    return MsgSendv(g_fd, siov, in ? 3 : 2, riov, out ? 2 : 0) == -1 ? -1 : 0;
+}
+
+static int spi_open_locked(void) {
+    struct SpiInfo info;
+    uint32_t cfg[2];
+    uint32_t device = kSpiDevDefault;
+    memset(&info, 0, sizeof(info));
+    g_fd = open(kSpiPath, O_RDWR);
+    if (g_fd < 0) {
+        say("mfi: open %s failed: %s", kSpiPath, strerror(errno));
+        return -1;
     }
-    munmap_device_memory((void *)g_gpio, 4096);
-    g_gpio = 0;
-}
-
-static int i2c_write_locked(uint8_t reg, const unsigned char *data,
-                            size_t len) {
-    struct SendBuf b;
-    int info = 0, rc;
-    if (g_fd < 0 || len + 1 > sizeof(b.data)) return -1;
-    memset(&b, 0, sizeof(b));
-    b.addr = kMfiAddress;
-    b.fmt = kI2cAddrFmt7Bit;
-    b.len = (uint32_t)(len + 1);
-    b.stop = 1;
-    b.data[0] = reg;
-    if (len) memcpy(&b.data[1], data, len);
-    rc = devctl(g_fd, (int)kDcmdI2cSend, &b, 16 + len + 1, &info);
-    return rc == EOK ? 0 : -1;
-}
-
-static int i2c_read_locked(uint8_t reg, unsigned char *out, size_t len) {
-    struct SendRecvBuf b;
-    int info = 0, rc;
-    if (g_fd < 0 || len == 0 || len > sizeof(b.data)) return -1;
-    memset(&b, 0, sizeof(b));
-    b.addr = kMfiAddress;
-    b.fmt = kI2cAddrFmt7Bit;
-    b.send_len = 1;
-    b.recv_len = (uint32_t)len;
-    b.stop = 1;
-    b.data[0] = reg;
-    rc = devctl(g_fd, (int)kDcmdI2cSendRecv, &b, 20 + len, &info);
-    if (rc != EOK) return -1;
-    memcpy(out, b.data, len);
+    if (spi_devctl(kDcmdSpiGetDevInfo, 0x2c, &device, 0, 0, &info,
+                   sizeof(info))) {
+        say("mfi: SPI device info failed: %s", strerror(errno));
+        goto fail;
+    }
+    g_device = info.device;
+    cfg[0] = kSpiMode;
+    cfg[1] = kSpiClockHz;
+    device = g_device;
+    if (spi_devctl(kDcmdSpiSetCfg, 0xc, &device, cfg, sizeof(cfg), 0, 0)) {
+        say("mfi: SPI setup failed: %s", strerror(errno));
+        goto fail;
+    }
+    sayv("mfi: %s device 0x%x \"%.16s\", was mode 0x%x at %u Hz", kSpiPath,
+         (unsigned)info.device, info.name, (unsigned)info.mode,
+         (unsigned)info.clock);
     return 0;
+fail:
+    close(g_fd);
+    g_fd = -1;
+    return -1;
+}
+
+static int spi_part_locked(const unsigned char *tx, unsigned char *rx,
+                           size_t len) {
+    struct SpiMsg m;
+    iov_t siov[2], riov[1];
+    if (wait_ready_locked()) return -1;
+    m.type = _IO_MSG;
+    m.combine_len = sizeof(m);
+    m.mgrid = kSpiMgrId;
+    m.subtype = rx ? kSpiMsgExchange : kSpiMsgWrite;
+    m.device = g_device | kSpiDevFlag;
+    m.len = (uint32_t)len;
+    SETIOV(&siov[0], &m, sizeof(m));
+    SETIOV(&siov[1], (void *)tx, len);
+    SETIOV(&riov[0], rx, len);
+    return MsgSendv(g_fd, siov, 2, riov, rx ? 1 : 0) == -1 ? -1 : 0;
+}
+
+static int chip_write_locked(uint8_t reg, const unsigned char *data,
+                             size_t len) {
+    unsigned char head[2];
+    if (g_fd < 0 || !len || len > kMaxBody) return -1;
+    head[0] = (unsigned char)(reg | 0x80);
+    head[1] = (unsigned char)len;
+    if (spi_part_locked(head, 0, 2)) return -1;
+    return spi_part_locked(data, 0, len);
+}
+
+static int chip_read_locked(uint8_t reg, unsigned char *out, size_t len) {
+    unsigned char head[2], echo[2], fill[kMaxBody];
+    if (g_fd < 0 || !len || len > kMaxBody) return -1;
+    head[0] = reg;
+    head[1] = (unsigned char)len;
+    memset(fill, 0xaa, len);
+    if (spi_part_locked(head, echo, 2)) return -1;
+    return spi_part_locked(fill, out, len);
 }
 
 static int write_retry_locked(uint8_t reg, const unsigned char *data,
                               size_t len, int attempts) {
     int i;
     for (i = 0; i < attempts; ++i) {
-        if (i2c_write_locked(reg, data, len) == 0) return 0;
+        if (chip_write_locked(reg, data, len) == 0) return 0;
         sleep_ms_local(20);
     }
     return -1;
@@ -163,37 +301,48 @@ static int read_retry_locked(uint8_t reg, unsigned char *out, size_t len,
                              int attempts) {
     int i;
     for (i = 0; i < attempts; ++i) {
-        if (i2c_read_locked(reg, out, len) == 0) return 0;
+        if (chip_read_locked(reg, out, len) == 0) return 0;
         sleep_ms_local(20);
     }
     return -1;
 }
 
+static int read_identity_locked(void) {
+    unsigned i;
+    /* Single registers: reading several at once is not proven over SPI. */
+    for (i = 0; i < 4; ++i)
+        if (chip_read_locked((uint8_t)(kRegDeviceVersion + i), g_version + i,
+                             1))
+            return -1;
+    if (chip_read_locked(kRegDeviceId, g_version + 4, 4)) return -1;
+    return g_version[0] == 0x00 || g_version[0] == 0xff ? -1 : 0;
+}
+
 static int open_locked(void) {
     int tries;
     if (g_fd >= 0) return 0;
-    if (power_on_locked()) return -1;
-    g_fd = open(kI2cPath, O_RDWR);
-    if (g_fd < 0) {
-        say("mfi: open %s failed: %s", kI2cPath, strerror(errno));
-        power_off_locked();
-        return -1;
+    if (gpio_map_locked()) goto fail;
+    if (spi_open_locked()) goto fail;
+    for (tries = 1; tries <= 3; ++tries) {
+        chip_reset_locked();
+        if (read_identity_locked() == 0) break;
+        say("mfi: no valid answer on try %d (ready pin %s, version %02x)",
+            tries,
+            (gpio_get(BANK2, kGpioDataIn) & kPinReady) ? "high" : "low",
+            g_version[0]);
     }
-    for (tries = 0; tries < 3; ++tries) {
-        if (read_retry_locked(kRegDeviceVersion, g_version, 4, 5) == 0 &&
-            g_version[0] != 0xff)
-            break;
-    }
-    if (tries == 3) {
-        say("mfi: version read failed");
-        close(g_fd);
-        g_fd = -1;
-        power_off_locked();
-        return -1;
-    }
-    sayv("mfi: chip version 0x%02x, firmware 0x%02x, protocol %u.%u", g_version[0],
-        g_version[1], g_version[2], g_version[3]);
+    if (tries > 3) goto fail;
+    sayv("mfi: chip version 0x%02x, firmware 0x%02x, protocol %u.%u, "
+         "device id %02x%02x%02x%02x", g_version[0], g_version[1],
+         g_version[2], g_version[3], g_version[4], g_version[5], g_version[6],
+         g_version[7]);
     return 0;
+fail:
+    if (g_fd >= 0) close(g_fd);
+    g_fd = -1;
+    chip_release_locked();
+    g_failed = 1;
+    return -1;
 }
 
 int acp_open(void) {
@@ -246,7 +395,10 @@ int acp_cert(const unsigned char **cert, unsigned *n) {
     int r = -1;
     pthread_mutex_lock(&g_m);
     if (open_locked()) goto out;
-    if (read_cert_locked()) goto out;
+    if (read_cert_locked()) {
+        g_failed = 1;
+        goto out;
+    }
     *cert = g_cert;
     *n = g_certn;
     r = 0;
@@ -273,9 +425,9 @@ static int sign_once_locked(const unsigned char *challenge, unsigned clen,
         say("mfi: auth start failed");
         return -1;
     }
-    for (i = 0; i < 1000; ++i) {
+    for (i = 0; i < 1000 && ms_now() - t0 < kSignTimeoutMs; ++i) {
         sleep_ms_local(5);
-        if (i2c_read_locked(kRegAuthCtrl, b, 1) == 0) {
+        if (chip_read_locked(kRegAuthCtrl, b, 1) == 0) {
             status = b[0];
             if ((status & 0x70) == 0x10 || (status & 0x80)) break;
         }
@@ -312,6 +464,7 @@ int acp_sign(const unsigned char *challenge, unsigned clen,
     if (!g_certn && read_cert_locked()) goto out;
     for (tries = 1; tries <= 3; ++tries) {
         if (sign_once_locked(challenge, clen, sig, slen, &reads)) {
+            g_failed = 1;
             r = -1;
             break;
         }
@@ -344,12 +497,23 @@ out:
 
 int mfi_last_fit(void) { return g_last_fit; }
 
+int mfi_failed(void) { return g_failed; }
+
+int mfi_identity(unsigned char out[8]) {
+    int r;
+    pthread_mutex_lock(&g_m);
+    r = open_locked();
+    memcpy(out, g_version, sizeof(g_version));
+    pthread_mutex_unlock(&g_m);
+    return r;
+}
+
 void mfi_shutdown(void) {
     pthread_mutex_lock(&g_m);
     if (g_fd >= 0) {
         close(g_fd);
         g_fd = -1;
     }
-    power_off_locked();
+    chip_release_locked();
     pthread_mutex_unlock(&g_m);
 }

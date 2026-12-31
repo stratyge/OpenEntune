@@ -294,6 +294,10 @@ int Session::run(std::atomic<bool> &stop) {
   touch_->unbind();
   video_->stop();
   audio_->close(-1);
+  if (mfi_failed()) {
+    cpLog("MFi chip failed; CarPlay cannot authenticate");
+    rc = 3;
+  }
   mfi_shutdown();
   link.close();
   streamActive_.store(false);

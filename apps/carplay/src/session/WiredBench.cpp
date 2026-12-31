@@ -212,6 +212,7 @@ int runWiredBench(const WiredBenchOptions &opts) {
   cp.ncm_interface = link.ncmInterface();
   cp.right_hand_drive = g_opt.right_hand_drive;
   cp.touch_screen = 1;
+  cp.start_again = &ncm_start_again;
   say("bench: USB ready mux_packet=%u ncm_if=%u MAC=%s address=%s",
       link.muxPacketSize(), link.ncmInterface(), mac.c_str(),
       cp.address ? cp.address : "?");

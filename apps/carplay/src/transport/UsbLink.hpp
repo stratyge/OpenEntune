@@ -47,13 +47,16 @@ class UsbLink {
   int muxXfer(int out, void *data, unsigned n, unsigned ms, unsigned *actual);
   int ncmSend(const unsigned char *block, unsigned n);
   void ncmReceiveLoop();
+  void ncmStatusLoop();
 
   usb usb_{};
   std::atomic<bool> closing_{false};
   std::atomic<bool> opened_{false};
   std::thread ncmRx_;
+  std::thread ncmStatus_;
   std::vector<unsigned char> rxBuf_;
   int lastOpenResult_ = 0;
+  unsigned sendFailures_ = 0; /* sender thread only */
 };
 
 }  // namespace carplay

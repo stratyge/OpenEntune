@@ -22,10 +22,17 @@ static int cp_dummy_compat_init(void) { cpCompatInit(); return 0; }
 #define PAD 64   /* what ncm_start is told; 512: before 2026-12-25, on every link */
 #endif
 static int g_fd, g_rd;
+static long long g_closed_until;   /* car: the "iPhone" takes no frame before this, as a real one at first */
+static int g_refused;
 
 static int send_block(void* ctx, const unsigned char* b, unsigned n)
 {
     (void)ctx;
+    if (ms_now() < g_closed_until) {
+        usleep(100000);
+        ++g_refused;
+        return -1;
+    }
     if (n % 64 == 0)
         return 0;
     while (n) {   /* in random pieces */
@@ -66,7 +73,18 @@ static int car(void)
     int l, c, u, total = 0;
     unsigned char b[8192];
     struct net_addr from;
+    if (ncm_start_again_due(9000, 1000, 0, 0) || ncm_start_again_due(6900, 1000, 5000, 0) ||
+        !ncm_start_again_due(7000, 1000, 5000, 0) || ncm_start_again_due(7000, 1000, 5000, 5500) ||
+        ncm_start_again_due(10900, 1000, 500, 0) || !ncm_start_again_due(11000, 1000, 500, 0))
+        return say("car: wrong start-again rule"), 1;
+    g_closed_until = ms_now() + 4000;
     up(CAR);
+    /* the phone is silent for 7 s: only our own probes can find the link open */
+    sleep(6);
+    if (!ncm_opened_ms() || g_refused < 3)
+        return say("car: opening not noticed (%d refused)", g_refused), 1;
+    if (!ncm_start_again(ms_now() + 2000, 1))
+        return say("car: no repeat after the opening"), 1;
     l = net_tcp_listen(7000, &port);
     u = net_udp(7001, 0);
     c = net_accept(l, 0, 20000);
@@ -79,6 +97,8 @@ static int car(void)
         net_send(c, b, n);
         total += n;
     }
+    if (ncm_start_again(ms_now() + 60000, 1))
+        return say("car: repeat although the phone connected"), 1;
     say("car: echoed %d bytes", total);
     for (;;) {
         const int n = net_recvfrom(u, b, sizeof(b), 3000, &from);
@@ -104,7 +124,7 @@ static int phone(void)
         unsigned char ip[16] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x02 ^ 0x02, 0x11, 0x22, 0xff, 0xfe, 0x33, 0x44, 0x55};
         memcpy(&a.sin6_addr, ip, 16);
     }
-    sleep(1);
+    sleep(7);
     s = lwip_socket(AF_INET6, SOCK_STREAM, 0);
     if (lwip_connect(s, (struct sockaddr*)&a, sizeof(a)) < 0)
         return say("phone: connect failed"), 1;

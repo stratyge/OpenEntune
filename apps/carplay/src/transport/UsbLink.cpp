@@ -41,6 +41,11 @@ bool UsbLink::startNcm() {
     cpLog("ncm: net_init failed");
     return false;
   }
+  /* First: the iPhone seems to open the link only once these are read. */
+  if (usb_.have_int)
+    ncmStatus_ = std::thread([this]() { ncmStatusLoop(); });
+  else
+    cpLog("ncm: no notification endpoint; the iPhone may not open the link");
   if (ncm_start(usb_.mac, usb_.ncm_out.packet, &UsbLink::ncmSendThunk, this) !=
       0) {
     cpLog("ncm: start failed");
@@ -54,6 +59,7 @@ bool UsbLink::startNcm() {
 void UsbLink::close() {
   closing_.store(true);
   if (ncmRx_.joinable()) ncmRx_.join();
+  if (ncmStatus_.joinable()) ncmStatus_.join();
   if (opened_.load() || usb_.conn != nullptr) {
     usb_close(&usb_);
     std::memset(&usb_, 0, sizeof(usb_));
@@ -103,11 +109,37 @@ int UsbLink::ncmSend(const unsigned char *block, unsigned n) {
   const int rc = usb_xfer(&usb_.ncm_out, const_cast<unsigned char *>(block), n,
                           1000, &actual);
   if (rc != 0 || actual != n) {
-    cpLog("ncm: send of %u bytes failed: rc=%d status=0x%08x sent=%u", n, rc,
-          usb_.ncm_out.status, actual);
+    if (++sendFailures_ <= 3 || sendFailures_ % 10 == 0)
+      cpLog("ncm: send of %u bytes failed: rc=%d status=0x%08x sent=%u (%u so far)",
+            n, rc, usb_.ncm_out.status, actual, sendFailures_);
     return -1;
   }
   return 0;
+}
+
+/* CDC notifications (request type, code, 16-bit value, ...). A read is always
+ * pending, as with Linux cdc_ncm: the controller only polls while one is. */
+void UsbLink::ncmStatusLoop() {
+  unsigned char b[64];
+  unsigned count = 0, empty = 0;
+  cpLogv("ncm: reading notifications: endpoint 0x%02x, %u bytes",
+         usb_.ncm_int.ep, usb_.ncm_int.size);
+  while (!closing_.load() && !g_stop && !usb_gone()) {
+    unsigned actual = 0;
+    const int rc =
+        usb_xfer(&usb_.ncm_int, b, usb_.ncm_int.size, 500, &actual);
+    if (actual > 0) {
+      if (++count <= 12)
+        cpLogv("ncm: notification %u: %u bytes, code 0x%02x value %u", count,
+               actual, actual > 1 ? b[1] : 0,
+               actual > 3 ? b[2] | b[3] << 8 : 0);
+    } else if (!usb_.ncm_int.pending) { /* it ended, and with nothing */
+      if (++empty <= 3)
+        cpLog("ncm: notification read ended: rc=%d status=0x%08x", rc,
+              usb_.ncm_int.status);
+      sleep_ms(500);
+    }
+  }
 }
 
 void UsbLink::ncmReceiveLoop() {

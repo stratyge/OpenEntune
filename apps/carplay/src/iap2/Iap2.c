@@ -220,6 +220,8 @@ struct link {
     unsigned csmn;
     unsigned char frame[70000], msg[70000];
     int identified, authenticated, failed, started, carplay_sent, basic;
+    int repeats;
+    long long start_at; /* last CarPlayStartSession */
 };
 
 static int wire(struct link *l, const unsigned char *f, unsigned n) {
@@ -323,6 +325,7 @@ static void carplay_start(struct link *l) {
         l->cp->mac ? l->cp->mac : "?");
     csm_send(l, 0x4301, b, (unsigned)n);
     l->carplay_sent = 1;
+    l->start_at = ms_now();
     g_carplay_started = 1;
     cp_step(14, "CarPlay: waiting for the iPhone to connect");
 }
@@ -571,6 +574,16 @@ int iap2_run(const struct iap2_io *io, const struct iap2_carplay *cp, int mode) 
         if (!l->synced && l->syn_sent && l->syn_sent < 10 &&
             ms_now() - l->syn_at > 5000) {
             send_syn(l);
+        }
+        /* At most three: more would not help, and each one is a request to
+         * start over. */
+        if (l->carplay_sent && l->repeats < 3 && cp->start_again &&
+            ms_now() - l->start_at >= 2000 &&
+            cp->start_again(ms_now(), l->start_at)) {
+            ++l->repeats;
+            sayv("%s: no connection from the iPhone: asking again (%d)",
+                 l->name, l->repeats);
+            carplay_start(l);
         }
         if (ms_now() - last_poll > 1000) last_poll = ms_now();
     }

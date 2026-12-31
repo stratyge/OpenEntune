@@ -87,6 +87,7 @@ struct fake_link {
     unsigned got_aa01, got_aa03, got_4301;
     int sent_1d00;
     int done;
+    long long until; /* keep the link up until then (repeat test) */
 };
 
 static void fake_queue_packet(struct fake_link *f, unsigned control,
@@ -162,7 +163,7 @@ static int fake_write(void *ctx, const unsigned char *b, unsigned n) {
             static const unsigned char av[] = {0, 5, 0, 0, 0, 1};
             fake_queue_csm(f, 0x4300, av, sizeof(av));
         } else if (id == 0x4301) {
-            f->got_4301 = 1;
+            ++f->got_4301;
             v = iap2_param_find(params, pn, 0, &l);
             check(v && iap2_param_find(v, l, 0, &l) != 0,
                   "CarPlayStartSession contains address group");
@@ -170,7 +171,7 @@ static int fake_write(void *ctx, const unsigned char *b, unsigned n) {
             check(strstr((const char *)params, "fe80::1") != 0 ||
                       iap2_param_find(params, pn, 3, &l) != 0,
                   "CarPlayStartSession MAC/parameters");
-            f->done = 1;
+            if (!f->until) f->done = 1;
         }
     }
     return 0;
@@ -181,6 +182,10 @@ static int fake_read(void *ctx, unsigned char *b, unsigned n, unsigned ms) {
     (void)ms;
     if (f->qoff >= f->qlen) {
         if (f->done) return -1;
+        if (f->until) {
+            sleep_ms(5);
+            return ms_now() < f->until ? 0 : -1;
+        }
         static int spins;
         if (++spins > 10000) return -1;
         return 0;
@@ -192,6 +197,10 @@ static int fake_read(void *ctx, unsigned char *b, unsigned n, unsigned ms) {
         f->qoff += k;
         return (int)k;
     }
+}
+
+static int always_again(long long now, long long sent) {
+    return now > sent;
 }
 
 static void test_iap2(void) {
@@ -228,6 +237,13 @@ static void test_iap2(void) {
           "iAP2 status flags");
     check(f.ident_seen && f.got_aa01 && f.got_aa03 && f.got_4301,
           "iAP2 exchange reached CarPlayStartSession");
+    check(f.got_4301 == 1, "iAP2 CarPlayStartSession sent once by default");
+    memset(&f, 0, sizeof(f));
+    f.until = ms_now() + 9500;
+    cp.start_again = always_again;
+    r = iap2_run(&io, &cp, IAP2_WIRED);
+    check(r == 0 && f.got_4301 == 4,
+          "iAP2 CarPlayStartSession repeated three times at most");
 }
 
 /* ---- AirPlay helpers and /info ---- */

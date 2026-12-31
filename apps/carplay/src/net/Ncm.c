@@ -52,6 +52,8 @@ static pthread_cond_t g_tx_c;
 static char g_address[64];
 static unsigned char g_rx[65536 + 2048];
 static unsigned g_rxn;
+static long long g_opened, g_last_syn, g_started;   /* ms_now(), under g_tx; 0 = not yet */
+static int g_up;                                    /* the interface is ready, under g_tx */
 static FILE* g_pcap;
 static pthread_mutex_t g_pcap_m = PTHREAD_MUTEX_INITIALIZER;
 
@@ -92,6 +94,64 @@ static void pcap_frame(const unsigned char* f, unsigned n)
     pthread_mutex_unlock(&g_pcap_m);
 }
 
+/* The first frames each way, one line each: enough to see how far the iPhone gets, without a capture. */
+static void frame_log(int in, const unsigned char* f, unsigned n)
+{
+    static unsigned count[2];
+    unsigned at = 54, next;
+    if (n < 54 || count[in] >= 40)
+        return;
+    if (f[12] != 0x86 || f[13] != 0xdd) {
+        ++count[in];
+        sayv("ncm: %s type %02x%02x, %u bytes", in ? "<-" : "->", f[12], f[13], n);
+        return;
+    }
+    next = f[20];
+    if (next == 0 && n >= 62) {   /* hop-by-hop options */
+        next = f[54];
+        at += 8 + 8 * f[55];
+    }
+    if (at + 14 > n)
+        return;
+    ++count[in];
+    if (next == 58)
+        sayv("ncm: %s ICMPv6 type %u, %u bytes", in ? "<-" : "->", f[at], n);
+    else if (next == 6)
+        sayv("ncm: %s TCP %u > %u flags %02x, %u bytes", in ? "<-" : "->", f[at] << 8 | f[at + 1],
+             f[at + 2] << 8 | f[at + 3], f[at + 13], n);
+    else
+        sayv("ncm: %s IPv6 protocol %u, %u bytes", in ? "<-" : "->", next, n);
+}
+
+long long ncm_opened_ms(void)
+{
+    long long t;
+    pthread_mutex_lock(&g_tx);
+    t = g_opened;
+    pthread_mutex_unlock(&g_tx);
+    return t;
+}
+
+/* The iPhone tries our AirPlay port for some seconds after CarPlayStartSession and then not again by itself. If the
+ * link opened only after the request, its attempts were lost: ask again after 2 s of silence. If it was open before,
+ * leave it 10 s for its own attempts. (Behaviour as documented by the DiPlay project for the same symptom.) */
+int ncm_start_again_due(long long now, long long sent, long long opened, long long last_syn)
+{
+    if (!opened || !sent || last_syn >= opened)
+        return 0;
+    return opened >= sent ? now - opened >= 2000 : now - sent >= 10000;
+}
+
+int ncm_start_again(long long now, long long sent_ms)
+{
+    long long opened, syn;
+    pthread_mutex_lock(&g_tx);
+    opened = g_opened;
+    syn = g_last_syn;
+    pthread_mutex_unlock(&g_tx);
+    return ncm_start_again_due(now, sent_ms, opened, syn);
+}
+
 /* lwIP -> queue: one frame in one NTB16 block */
 static err_t link_output(struct netif* netif, struct pbuf* p)
 {
@@ -111,6 +171,8 @@ static err_t link_output(struct netif* netif, struct pbuf* p)
     block = g_txq[(g_tx_head + g_tx_count) % TXQ].b;
     pbuf_copy_partial(p, block + NTB_HEAD, (u16_t)n, ETH_PAD_SIZE);
     pcap_frame(block + NTB_HEAD, n);
+    if (g_opened)
+        frame_log(0, block + NTB_HEAD, n);
     len = NTB_HEAD + n;
     put32le(block, NTH16);
     put16le(block + 4, 12);
@@ -137,6 +199,7 @@ static err_t link_output(struct netif* netif, struct pbuf* p)
 static void* sender(void* arg)
 {
     unsigned long long errors = 0;
+    long long probed = 0;
     (void)arg;
     pthread_mutex_lock(&g_tx);
     while (!g_stop) {
@@ -147,6 +210,16 @@ static void* sender(void* arg)
             struct timespec t;
             deadline_mono(&t, 500);   /* g_stop seen within 0.5 s */
             pthread_cond_timedwait(&g_tx_c, &g_tx, &t);
+            /* Until the iPhone takes a frame, offer it one every second (lwIP's multicast reports, harmless):
+             * otherwise nobody would notice the link opening. Not with g_tx held: lwIP's lock comes first. */
+            if (!g_tx_count && g_up && !g_opened && ms_now() - probed >= 1000) {
+                pthread_mutex_unlock(&g_tx);
+                probed = ms_now();
+                LOCK_TCPIP_CORE();
+                mld6_report_groups(&g_netif);
+                UNLOCK_TCPIP_CORE();
+                pthread_mutex_lock(&g_tx);
+            }
             continue;
         }
         block = g_txq[g_tx_head].b;
@@ -158,6 +231,11 @@ static void* sender(void* arg)
         --g_tx_count;
         if (r)
             ++errors;
+        else if (!g_opened) {
+            g_opened = ms_now();
+            sayv("ncm: the iPhone takes our frames, %lld ms after the start (%llu not taken before)",
+                 g_opened - g_started, errors);
+        }
     }
     pthread_mutex_unlock(&g_tx);
     if (errors || g_tx_dropped)
@@ -186,6 +264,7 @@ int ncm_start(const unsigned char mac[6], unsigned packet, ncm_send_fn send, voi
     g_packet = packet;
     g_send = send;
     g_ctx = ctx;
+    g_started = ms_now();
     cond_init_mono(&g_tx_c);
     if (pthread_create(&t, 0, sender, 0)) {
         say("ncm: no sender thread");
@@ -211,6 +290,9 @@ int ncm_start(const unsigned char mac[6], unsigned packet, ncm_send_fn send, voi
             if (*c >= 'A' && *c <= 'F')
                 *c = (char)(*c - 'A' + 'a');
     }
+    pthread_mutex_lock(&g_tx);
+    g_up = 1;
+    pthread_mutex_unlock(&g_tx);
     return 0;
 }
 
@@ -225,6 +307,12 @@ static void frame_in(const unsigned char* f, unsigned n)
     if (n < 14 || n > 1600)
         return;
     pcap_frame(f, n);
+    frame_log(1, f, n);
+    if (n >= 74 && f[12] == 0x86 && f[13] == 0xdd && f[20] == 6 && (f[67] & 0x12) == 0x02) {   /* a TCP SYN */
+        pthread_mutex_lock(&g_tx);
+        g_last_syn = ms_now();
+        pthread_mutex_unlock(&g_tx);
+    }
     p = pbuf_alloc(PBUF_RAW, (u16_t)(n + ETH_PAD_SIZE), PBUF_POOL);
     if (!p)
         return;

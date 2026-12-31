@@ -762,7 +762,8 @@ static void ncm_parameters(struct usb* u, struct usbd_device* dev)
     (void)ncm_request(dev, 0, 0x86, 0, u->ncm_ctrl, v, 4);
 }
 
-/* the NCM control interface's interrupt endpoint (notifications), if it can be had: only read and logged */
+/* the NCM control interface's interrupt endpoint (notifications), if it can be had. UsbLink keeps a read on it: the
+ * iPhone seems to take no frame of ours until its notifications have been read. */
 static void ncm_notifications(struct usb* u)
 {
     struct usbd_desc_node *in_node, *ep_node;
@@ -785,7 +786,10 @@ static void ncm_notifications(struct usb* u)
         return;
     }
     u->ncm_int.in = u->ncm_int.interrupt = 1;
-    u->ncm_int.size = 64;
+    /* One packet per read: a 16-byte notification fills a 16-byte packet, so
+     * a longer read would not end with it. */
+    u->ncm_int.packet = e->endpoint.wMaxPacketSize & 0x7ff;
+    u->ncm_int.size = u->ncm_int.packet && u->ncm_int.packet < 64 ? u->ncm_int.packet : 64;
     u->ncm_int.ep = e->endpoint.bEndpointAddress;
     u->ncm_int.urb = usbd_alloc_urb(0);
     u->ncm_int.buf = (unsigned char*)usbd_alloc(64);

@@ -45,6 +45,14 @@ typedef int (*ncm_send_fn)(void *ctx, const unsigned char *block, unsigned n);
 int ncm_start(const unsigned char mac[6], unsigned packet, ncm_send_fn send,
               void *ctx);
 void ncm_input(const unsigned char *data, unsigned n);
+/* ms_now() when the iPhone first took a frame of ours; 0: not yet. */
+long long ncm_opened_ms(void);
+/* Whether CarPlayStartSession, last sent at sent_ms, should be sent again:
+ * the link is open and the iPhone has been silent on it. */
+int ncm_start_again(long long now, long long sent_ms);
+/* The rule itself, times in ms (0: never). */
+int ncm_start_again_due(long long now, long long sent, long long opened,
+                        long long last_syn);
 const char *ncm_address(void);
 void ncm_pcap(const char *path);
 

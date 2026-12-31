@@ -189,6 +189,24 @@ its first output, before the chip test began. On this unit it kills stock
 processes; it did not reset the unit in this run. The launcher no longer runs
 it, nor the standalone chip test.
 
+## Sixth phone test (2026-12-31)
+
+Authentication succeeded with a real iPhone, which showed "Allow CarPlay with
+OpenEntune while phone is locked?". `cp-app` sent CarPlayStartSession and then
+waited; the iPhone never connected to port 7000. No crash or reboot.
+
+Both frames the unit sent on the NCM link timed out (`rc=260`, `ETIMEDOUT`):
+the iPhone was not taking them. The NCM notification endpoint was opened but
+never read. The DiPlay project describes the same symptom: the iPhone keeps
+bulk OUT closed until its notifications are read, tries the AirPlay port only
+for some seconds after CarPlayStartSession, and not again by itself. That this
+is the cause here is likely, not proven.
+
+`cp-app` now keeps a read on the notification endpoint, offers the iPhone a
+frame every second until it takes one, and repeats CarPlayStartSession (three
+times at most) if the link is open and the iPhone stays silent. It logs the
+notifications and the first 40 frames each way. Not yet run on the unit.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

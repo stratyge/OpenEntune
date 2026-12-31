@@ -258,6 +258,7 @@ int Session::run(std::atomic<bool> &stop) {
     cp.ncm_interface = link.ncmInterface();
     cp.right_hand_drive = g_opt.right_hand_drive;
     cp.touch_screen = 1;
+    cp.start_again = &ncm_start_again;
     cpLogv("CarPlay USB session: address=%s mux_packet=%u ncm_if=%u",
           cp.address ? cp.address : "?", link.muxPacketSize(),
           link.ncmInterface());

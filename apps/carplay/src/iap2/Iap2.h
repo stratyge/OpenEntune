@@ -22,6 +22,8 @@ struct iap2_carplay {
     unsigned ncm_interface; /* NCM control interface number */
     int right_hand_drive;
     int touch_screen;       /* advertise an 800x480 capacitive display */
+    /* Optional: whether to repeat CarPlayStartSession, last sent at sent_ms. */
+    int (*start_again)(long long now, long long sent_ms);
 };
 
 struct iap2_io {

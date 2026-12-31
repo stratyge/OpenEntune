@@ -34,7 +34,8 @@ class ScreenVideo {
   bool init(int width = 800, int height = 480, bool visible = true);
 
   /* Feeds Annex-B H.264 bytes (codec config or media frames). */
-  void feed(const uint8_t *data, size_t size);
+  /* backlog: frames already waiting behind this one. */
+  void feed(const uint8_t *data, size_t size, int backlog = 0);
 
   /* Hide/show the existing window without losing decoder state. */
   bool setVisible(bool visible);
@@ -75,6 +76,10 @@ class ScreenVideo {
   uint64_t postNs_;
   int profileFrames_;
   uint64_t lastProfileNs_ = 0;
+  uint64_t lastPresentNs_ = 0;
+  int backlog_ = 0;
+  int maxBacklog_ = 0;
+  int skipped_ = 0;
 
   /* Bytes handed to libavc but not consumed yet.  libavc decodes whole
    * access units, so a partial frame has to be carried to the next feed. */

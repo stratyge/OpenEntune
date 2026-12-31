@@ -108,7 +108,11 @@ bool AudioReceiver::open(int type, const char *audioType,
   s->stream = (type == 101 || at != "media")
                   ? openentune::ipc::AudioStreamGuidance
                   : openentune::ipc::AudioStreamMedia;
-  if (s->inRate != 48000) {
+  /* DA01's output runs at 44.1 kHz: pass that rate through, instead of
+   * converting to 48 kHz here only for io-audio to convert it back. */
+  if (s->inRate == 44100) {
+    s->outRate = 44100;
+  } else if (s->inRate != 48000) {
     if (hqrs_init(&s->resampler, (unsigned)s->inRate, 48000) == 0)
       s->useResampler = true;
   }

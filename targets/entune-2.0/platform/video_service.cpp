@@ -1,5 +1,8 @@
 #include "video_service.h"
 
+#include <sched.h>
+#include <sys/syspage.h>
+
 #include <chrono>
 #include <cstring>
 #include "platform_log.h"
@@ -107,9 +110,32 @@ void VideoService::control(uint32_t kind, const char *why) {
 
 void VideoService::reset() { control(2, "client reset"); }
 
+/* On a single core, decoding must not take CPU time from the stock processes:
+ * if they fall behind, the unit resets itself.  Everything here starts at the
+ * same priority, so step below it. */
+static void lowerPriorityOnSingleCore() {
+  if (_syspage_ptr->num_cpu >= 2) return;
+  int policy = 0;
+  struct sched_param param;
+  int rc = pthread_getschedparam(pthread_self(), &policy, &param);
+  if (rc == 0 && param.sched_priority > 2) {
+    const int was = param.sched_priority;
+    param.sched_priority = was > 9 ? was - 2 : was - 1;
+    rc = pthread_setschedparam(pthread_self(), policy, &param);
+    if (rc == 0) {
+      logf("video: single core, decoding at priority %d (was %d)",
+           param.sched_priority, was);
+      return;
+    }
+  }
+  logf("video: could not lower the decoding priority: %s", strerror(rc));
+}
+
 void VideoService::workerLoop() {
+  lowerPriorityOnSingleCore();
   for (;;) {
     Job job;
+    int waiting = 0;
     {
       std::unique_lock<std::mutex> lock(mutex_);
       cv_.wait(lock, [this]() { return quit_ || !queue_.empty(); });
@@ -118,9 +144,10 @@ void VideoService::workerLoop() {
       }
       job = std::move(queue_.front());
       queue_.pop_front();
+      waiting = (int)queue_.size();
     }
     if (job.kind == JobKind::Frame) {
-      processFrame(job);
+      processFrame(job, waiting);
     } else if (job.kind == JobKind::Show) {
       doShow(job.data.empty() ? "" : (const char *)job.data.data());
     } else if (job.kind == JobKind::Hide) {
@@ -144,10 +171,10 @@ void VideoService::workerLoop() {
   wantVisible_ = true;
 }
 
-void VideoService::processFrame(Job &job) {
+void VideoService::processFrame(Job &job, int waiting) {
   ensureVideo();
   if (!job.data.empty()) {
-    video_.feed(job.data.data(), job.data.size());
+    video_.feed(job.data.data(), job.data.size(), waiting);
   }
   if (job.done) {
     job.done(job.id);

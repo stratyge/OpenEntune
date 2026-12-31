@@ -483,6 +483,12 @@ static int sign_once_locked(const unsigned char *challenge, unsigned clen,
     unsigned char lb[2], b[1], status = 0;
     unsigned i, n;
     long long t0 = ms_now();
+    if (wait_ready_locked()) { /* once here, not for each of the retries */
+        say("mfi: not ready to sign (OUT3 %08x IN2 %08x)",
+            (unsigned)gpio_get(BANK3, kGpioDataOut),
+            (unsigned)gpio_get(BANK2, kGpioDataIn));
+        return -1;
+    }
     lb[0] = (unsigned char)(clen >> 8);
     lb[1] = (unsigned char)clen;
     if (write_retry_locked(kRegChallengeLen, lb, 2, 5) ||
@@ -534,9 +540,16 @@ int acp_sign(const unsigned char *challenge, unsigned clen,
     if (!g_certn && read_cert_locked()) goto out;
     for (tries = 1; tries <= 3; ++tries) {
         if (sign_once_locked(challenge, clen, sig, slen, &reads)) {
-            g_failed = 1;
             r = -1;
-            break;
+            if (tries == 3) {
+                g_failed = 1;
+                break;
+            }
+            /* Seen on the unit: the chip signs once, then stays silent. */
+            say("mfi: resetting the chip and signing again");
+            chip_reset_locked();
+            sleep_ms_local(50);
+            continue;
         }
         r = 0;
         fit = g_nocheck ? -1

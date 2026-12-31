@@ -78,5 +78,8 @@ done
 echo "==> linking openentuned"
 $CXX -o "$OUT/openentuned" $OBJS "$OUT/acua_gotfix.o" "$OUT/acua_gotfix_table.o" "$OUT/system_info.o" "$OUT/oe_font.o" "$OUT/oe_draw.o" "$OUT/system_status.o" "$OUT/boot_slot_info.o" "$OUT/maintenance_log.o" "$OUT/slot_backup.o" $LDFLAGS $LIBS
 $STRIP -o "$OUT/openentuned.stripped" "$OUT/openentuned" 2>/dev/null || cp "$OUT/openentuned" "$OUT/openentuned.stripped"
+echo "==> linking tone_test"
+$CXX $CXXFLAGS -o "$OUT/tone_test" "$REPO/targets/entune-2.0/platform/tone_test.cpp" "$OUT/platform_log.o" $LDFLAGS -L$QNX_TARGET/armle-v7/lib -l:libasound.so.2 -lm
+$STRIP -o "$OUT/tone_test.stripped" "$OUT/tone_test"
 echo "==> $OUT/openentuned"
 ls -l "$OUT/openentuned" "$OUT/openentuned.stripped"

@@ -74,7 +74,8 @@ assemble cleanly under plain `-mfpu=neon` — so there's no hard
 instruction-compatibility wall, but that says nothing about real-time
 throughput. `screen_video.cpp`'s `numCores()` already has an
 `AA_VIDEO_CORES=1` env override ready for single-core testing. This needs
-an actual phone connected (via a USB hub, see above) to answer.
+an actual phone connected (via a USB hub, see above) to answer. **Update:** it decodes, but
+slowly; see the seventh phone test.
 
 ## First phone test (2026-12-31)
 
@@ -206,6 +207,30 @@ is the cause here is likely, not proven.
 frame every second until it takes one, and repeats CarPlayStartSession (three
 times at most) if the link is open and the iPhone stays silent. It logs the
 notifications and the first 40 frames each way. Not yet run on the unit.
+
+## Seventh phone test (2026-12-31): CarPlay works on screen
+
+With the notification reads in place the iPhone took our first frame after
+139 ms and connected to port 7000. On the second plug-in CarPlay appeared and
+touch worked for about 100 s. Open points from that run:
+
+- **First plug-in failed**: the Apple chip signed once for iAP2, then its ready
+  line stayed low for 10 s when AirPlay asked for a second signature. Cause
+  unknown. `cp-app` now resets the chip and signs again (three tries).
+- **No sound**, although io-audio consumed the samples. Card 1 is the right
+  output: stock `mme` uses `pcmC1D1p`, and `Sound.exe` maps its BASIC sounds to
+  `mcasp_card PCM 3` (card 1) and INTRPT to PCM 5 (card 3). Suspected: the
+  amplifier only plays card 1 while a matching stock source is selected.
+  `tone_test` (built with `openentuned`) plays on both cards to find out.
+- **Reboot** a few seconds after Spotify started. Likely the single core was
+  saturated (not proven): decoding took 34-61 ms per frame, `slogger` shows a
+  serial overrun on `/dev/ser3` 5 s after the music began, and `pidin ar` took
+  about 10 s. libavc ran two threads that busy-wait on each other.
+  `openentuned` now uses one decode thread per core, decodes below the stock
+  priority on a single core, does not show every frame while behind, and logs
+  the CPU load. 44.1 kHz audio is passed through, not resampled twice.
+
+None of these changes has run on the unit yet.
 
 ## Build fixes made along the way (not DA01-specific)
 

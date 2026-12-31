@@ -18,6 +18,7 @@
 #include "screen_video.h"
 
 #include "openentune/Logging.h"
+#include "system_status.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -25,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syspage.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -46,7 +48,10 @@ namespace {
 /* Entune's HMI layer is above 100000; stay well clear of it. */
 const int kZOrder = 1000000;
 
-/* Use both Cortex-A15 cores for libavc: parallel reconstruction/deblocking
+/* One decode thread per CPU core, two at most.  With two threads libavc
+ * busy-waits between them, so on a single-core unit (DM814x) the second thread
+ * only burns the time the first one needs.
+ * On the dual Cortex-A15: parallel reconstruction/deblocking
  * shortens the per-frame decode wall time so busy scenes and input/touch stay
  * responsive.  Single-core decode reduces total CPU but can miss the 30 fps
  * deadline on complex frames and cause visible stutter; AA_VIDEO_CORES=1
@@ -60,7 +65,7 @@ UWORD32 numCores() {
         return (UWORD32)n;
       }
     }
-    return 2;
+    return _syspage_ptr->num_cpu >= 2 ? 2 : 1;
   }();
   return cores;
 }
@@ -100,6 +105,15 @@ uint64_t nowNs() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* Whole-unit CPU load since the last call in percent, -1 if unknown. */
+int cpuLoad() {
+  static struct oe_cpu_state state;
+  static const bool ok = oe_cpu_state_init(&state) == 0;
+  struct oe_cpu_sample sample;
+  if (!ok || oe_cpu_sample(&state, &sample) != 0) return -1;
+  return sample.overall;
 }
 
 inline uint8_t clamp8(int v) {
@@ -510,7 +524,9 @@ bool ScreenVideo::createWindow(bool visible) {
   return true;
 }
 
-void ScreenVideo::feed(const uint8_t *data, size_t size) {
+void ScreenVideo::feed(const uint8_t *data, size_t size, int backlog) {
+  backlog_ = backlog;
+  if (backlog > maxBacklog_) maxBacklog_ = backlog;
   if (failed_ || !ready() || data == nullptr || size == 0) return;
 
   pending_.insert(pending_.end(), data, data + size);
@@ -555,10 +571,18 @@ void ScreenVideo::decodePending() {
     UWORD32 consumed = decOp.s_ivd_video_decode_op_t.u4_num_bytes_consumed;
 
     if (decOp.s_ivd_video_decode_op_t.u4_output_present) {
-      iv_yuv_buf_t *b = &decOp.s_ivd_video_decode_op_t.s_disp_frm_buf;
-      present((const uint8_t *)b->pv_y_buf, (const uint8_t *)b->pv_u_buf,
-              (const uint8_t *)b->pv_v_buf, (int)b->u4_y_strd,
-              (int)b->u4_u_strd, (int)b->u4_y_wd, (int)b->u4_y_ht);
+      /* Behind: show only some of the waiting frames.  Every one still has to
+       * be decoded, but converting and posting it is saved. */
+      const uint64_t shown = nowNs();
+      if (backlog_ > 0 && shown - lastPresentNs_ < 100000000ull) {
+        ++skipped_;
+      } else {
+        lastPresentNs_ = shown;
+        iv_yuv_buf_t *b = &decOp.s_ivd_video_decode_op_t.s_disp_frm_buf;
+        present((const uint8_t *)b->pv_y_buf, (const uint8_t *)b->pv_u_buf,
+                (const uint8_t *)b->pv_v_buf, (int)b->u4_y_strd,
+                (int)b->u4_u_strd, (int)b->u4_y_wd, (int)b->u4_y_ht);
+      }
     }
 
     if (profile_) {
@@ -572,11 +596,14 @@ void ScreenVideo::decodePending() {
           fps = (double)profileFrames_ * 1e9 / (double)(t2 - lastProfileNs_);
         lastProfileNs_ = t2;
         logv("profile: decode %.2f ms, present %.2f ms "
-             "(convert %.2f, post %.2f) (n=%d, fps=%.1f)",
+             "(convert %.2f, post %.2f) (n=%d, fps=%.1f) "
+             "cpu %d%%, not shown %d, waiting max %d",
              (double)decodeNs_ / 1e6 / profileFrames_,
              (double)presentNs_ / 1e6 / profileFrames_,
              (double)convertNs_ / 1e6 / profileFrames_,
-             (double)postNs_ / 1e6 / profileFrames_, profileFrames_, fps);
+             (double)postNs_ / 1e6 / profileFrames_, profileFrames_, fps, cpuLoad(),
+             skipped_, maxBacklog_);
+        skipped_ = maxBacklog_ = 0;
         decodeNs_ = presentNs_ = convertNs_ = postNs_ = 0;
         profileFrames_ = 0;
       }

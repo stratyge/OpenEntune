@@ -53,7 +53,7 @@ class VideoService {
   };
 
   void workerLoop();
-  void processFrame(Job &job);
+  void processFrame(Job &job, int waiting);
   void doShow(const char *why);
   void doHide(const char *why);
   void doTeardown(const char *why);

@@ -173,6 +173,22 @@ Now `cp-app` logs result, errno and bytes of the first transfers, and tries
 four settings (locked/unlocked, 75/125 kHz). It accepts one only if the
 certificate length makes sense. Not yet run on the unit.
 
+## Fifth phone test (2026-12-31)
+
+No phone attached. The authentication chip works: `cp-app --probe mfi` passed
+on the first try with the stock settings (locked, 75 kHz). Version 0x03,
+firmware 0x01, protocol 2.0, certificate 908 bytes, and a 128-byte signature
+over 20 bytes that verified against the certificate. Why the fourth test
+failed is not proven; since then a 50 ms wait after reset was added and the
+answer check changed.
+
+The menu did not open (black screen): `takeover: cannot locate vehicle.exe`.
+The test launcher ran `pidin fds`, which `docs/hardware.md` forbids.
+`vehicle.exe`, `kingdom.exe`, `navicore.exe` and others were already zombies in
+its first output, before the chip test began. On this unit it kills stock
+processes; it did not reset the unit in this run. The launcher no longer runs
+it, nor the standalone chip test.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

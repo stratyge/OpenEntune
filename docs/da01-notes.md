@@ -337,8 +337,11 @@ in either direction.
   the first one after enabling ECNR; that call was also already running when
   CarPlay connected.
 - **Not ruled out:** the stock Bluetooth hands-free link to the same iPhone. If
-  stock sees the call there, it may mute its USB source. Which source was
-  selected in run 3 is not known either.
+  stock sees the call there, it may mute its USB source. The source was on USB
+  throughout (driver's report), so a wrong source is not the explanation.
+- **Music did not come back in run 3:** the iPhone opened a media stream at 80 s,
+  after the first call, closed it within a second and opened no other in the
+  remaining 24 min.
 - **Music around prompts:** no "playback buffer full" in run 2, after four
   finished prompts (one for each prompt before phonetest11).
 - **Almost half of the decoded frames were not shown**, even with 30 to 40 % of

@@ -19,7 +19,8 @@ const char *g_tag = "cp";
 void logInit(const char *tag) {
   openentune_log_init(1);
   if (tag != nullptr && *tag != '\0') g_tag = tag;
-  std::setvbuf(stdout, nullptr, _IOFBF, 8192);
+  /* Verbose runs are for finding crashes: a full buffer would die with us. */
+  std::setvbuf(stdout, nullptr, openentune_verbose() ? _IOLBF : _IOFBF, 8192);
 }
 
 static void cpLogWrite(const char *fmt, va_list ap) {

@@ -23,7 +23,7 @@ CC=${CC:-ntoarmv7-gcc}
 AR=${AR:-ntoarmv7-ar}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 2)}
 # DA01 (DM814X) target: single Cortex-A8, no VFPv4/FMA. See docs/da01-notes.md.
-ARCHFLAGS="-mcpu=cortex-a8 -mtune=cortex-a8 -mfpu=neon -mfloat-abi=softfp"
+ARCHFLAGS="-mcpu=cortex-a8 -mtune=cortex-a8 -mfpu=neon -mfloat-abi=softfp -mno-unaligned-access"
 CFLAGS="-O2 -fPIC -include stddef.h -DSA_RESTART=0 -ffunction-sections -fdata-sections $ARCHFLAGS"
 
 MONO=$OPENENTUNE_TP/monocypher-4.0.2

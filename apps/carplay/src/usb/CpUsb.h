@@ -67,6 +67,7 @@ int usb_open(struct usb* u, unsigned wait_s);   /* the iPhone in its CarPlay con
 int usb_xfer(struct usb_pipe* p, void* data, unsigned n, unsigned ms, unsigned* actual);
 int usb_gone(void);                             /* the iPhone was unplugged */
 void usb_close(struct usb* u);
+void usb_crash_close(void);                     /* from the crash handler only: end queued transfers, disconnect */
 
 #ifdef __cplusplus
 }

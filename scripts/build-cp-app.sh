@@ -28,7 +28,7 @@ REPO=$ROOT
 DEPS=$OPENENTUNE_BUILD/cp-deps
 
 # DA01 (DM814X) target: single Cortex-A8, no VFPv4/FMA. See docs/da01-notes.md.
-ARCHFLAGS="-mcpu=cortex-a8 -mtune=cortex-a8 -mfpu=neon -mfloat-abi=softfp"
+ARCHFLAGS="-mcpu=cortex-a8 -mtune=cortex-a8 -mfpu=neon -mfloat-abi=softfp -mno-unaligned-access"
 CXXFLAGS="-std=c++17 -O2 -fPIC -include stddef.h -DSA_RESTART=0 -Wno-narrowing -ffunction-sections -fdata-sections $ARCHFLAGS"
 CFLAGS="-std=gnu99 -O2 -fPIC -include stddef.h -DSA_RESTART=0 -ffunction-sections -fdata-sections $ARCHFLAGS"
 INC="-I$REPO/apps/carplay/src -I$REPO/framework/include -I$OPENENTUNE_PREFIX/include"
@@ -64,6 +64,7 @@ framework
 "
 C_SRCS="
 core/Compat.c
+core/Crash.c
 bplist/Bplist.c
 crypto/Crypto.c
 lockdown/Lockdown.c

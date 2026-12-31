@@ -17,6 +17,7 @@
 #include <string>
 
 #include "core/Compat.h"
+#include "core/Crash.h"
 #include "mfi/MfiProbe.hpp"
 #include "platform/PlatformBridge.hpp"
 #include "session/Session.hpp"
@@ -53,6 +54,7 @@ int main(int argc, char **argv) {
   signal(SIGINT, onSignal);
   signal(SIGTERM, onSignal);
   signal(SIGPIPE, SIG_IGN);
+  cp_crash_install();
 
   std::string probe;
   openentune::carplay::UsbProbeOptions usb;

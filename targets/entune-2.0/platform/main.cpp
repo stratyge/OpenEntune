@@ -967,7 +967,14 @@ class AppHost {
             /* Don't mistake a brief USB re-enumeration after a failed
              * cp-app run for a real unplug. */
             cpIgnoreRemovalUntil_ = now + std::chrono::seconds(5);
-            if (cpFailures_ >= 6) {
+            if (WIFSIGNALED(status)) {
+              /* A crash repeats, and each one risks taking io-usb and the
+               * head unit down: one attempt per plug-in. */
+              cpBlocked_ = true;
+              needRestart_ = false;
+              logf("app: cp-app crashed (signal %d): leaving iPhone alone until unplug",
+                   WTERMSIG(status));
+            } else if (cpFailures_ >= 6) {
               cpBlocked_ = true;
               needRestart_ = false;
               logf("app: cp-app failed early %d times: leaving iPhone alone until unplug",

@@ -844,6 +844,8 @@ static int ncm_open(struct usb* u)
     return 0;
 }
 
+static struct usb* volatile g_open_usb;   /* for usb_crash_close */
+
 int usb_open(struct usb* u, unsigned wait_s)
 {
     struct usbd_device* dev;
@@ -851,6 +853,7 @@ int usb_open(struct usb* u, unsigned wait_s)
     unsigned before, tries;
     int rc;
     memset(u, 0, sizeof(*u));
+    g_open_usb = u;
     if (connect_stack(u))
         return -1;
     for (tries = 0; tries < wait_s * 10 && !g_stop && count() == 0; ++tries)
@@ -1153,7 +1156,36 @@ void usb_close(struct usb* u)
     }
     if (left)   /* without timers in the stack nothing of ours is left behind in it either way */
         say("usb: %u transfer(s) did not end before the disconnect", left);
+    g_open_usb = 0;
     if (u->conn)
         usbd_disconnect(u->conn);
     u->conn = 0;
+}
+
+/* The process is dying from a fatal signal, maybe while a thread holds p->m: no locks and no waits on conditions here,
+ * only polling, bounded (the caller has an alarm set as well). */
+void usb_crash_close(void)
+{
+    struct usb* u = g_open_usb;
+    struct usb_pipe* all[5];
+    unsigned i, t, left = 0;
+    g_closing = 1;
+    if (!u || !u->conn)
+        return;
+    all[0] = &u->mux_in;
+    all[1] = &u->mux_out;
+    all[2] = &u->ncm_in;
+    all[3] = &u->ncm_out;
+    all[4] = &u->ncm_int;
+    for (i = 0; i < 5; ++i)
+        if (all[i]->pipe && all[i]->pending && !*(volatile int*)&all[i]->done)
+            usbd_abort_pipe(all[i]->pipe);
+    for (t = 0; t < 50; ++t) {
+        for (left = 0, i = 0; i < 5; ++i)
+            left += all[i]->pipe && all[i]->pending && !*(volatile int*)&all[i]->done;
+        if (!left)
+            break;
+        usleep(20000);
+    }
+    usbd_disconnect(u->conn);
 }

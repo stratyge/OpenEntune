@@ -96,10 +96,10 @@ static void pcap_frame(const unsigned char* f, unsigned n)
 static err_t link_output(struct netif* netif, struct pbuf* p)
 {
     unsigned char* block;
-    const unsigned n = p->tot_len;
+    const unsigned n = p->tot_len - ETH_PAD_SIZE;
     unsigned len;
     (void)netif;
-    if (n > FRAME_MAX)
+    if (p->tot_len < ETH_PAD_SIZE || n > FRAME_MAX)
         return ERR_BUF;
     pthread_mutex_lock(&g_tx);
     if (g_tx_count == TXQ) {
@@ -109,7 +109,7 @@ static err_t link_output(struct netif* netif, struct pbuf* p)
         return ERR_MEM;
     }
     block = g_txq[(g_tx_head + g_tx_count) % TXQ].b;
-    pbuf_copy_partial(p, block + NTB_HEAD, (u16_t)n, 0);
+    pbuf_copy_partial(p, block + NTB_HEAD, (u16_t)n, ETH_PAD_SIZE);
     pcap_frame(block + NTB_HEAD, n);
     len = NTB_HEAD + n;
     put32le(block, NTH16);
@@ -225,10 +225,10 @@ static void frame_in(const unsigned char* f, unsigned n)
     if (n < 14 || n > 1600)
         return;
     pcap_frame(f, n);
-    p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_POOL);
+    p = pbuf_alloc(PBUF_RAW, (u16_t)(n + ETH_PAD_SIZE), PBUF_POOL);
     if (!p)
         return;
-    pbuf_take(p, f, (u16_t)n);
+    pbuf_take_at(p, f, (u16_t)n, ETH_PAD_SIZE);
     if (g_netif.input(p, &g_netif) != ERR_OK)
         pbuf_free(p);
 }

@@ -94,6 +94,28 @@ constants had been missed in `openentuned`:
 All of these addresses are specific to stock firmware 01014E and must be
 re-derived after any Toyota firmware update.
 
+## Second phone test (2026-12-31)
+
+The handoff now works: callback disabled, iPhone re-enumerated, configuration 6
+selected, NCM data interface at alternate 1. `cp-app` then died with status
+`0xa` (signal 10, `SIGBUS`) on both attempts, within about 2 s, and the unit
+rebooted. The faulting instruction is unknown: `cp-app`'s own output was still
+in its stdio buffer. The reboot is probably the `io-usb` crash described at
+`usb_xfer` in `CpUsb.c` (a client dying with transfers queued), not proven.
+
+The kernel runs with `procnto -ae`. QNX documents that as emulating only the
+basic ARMv5 loads and stores, not VFP/SIMD, and not guaranteed. Changes:
+
+- `cp-app`, lwIP, Monocypher and mbedTLS build with `-mno-unaligned-access`,
+  and `ETH_PAD_SIZE` is 2 so IP headers are word-aligned. Precautions: the
+  alignment fault has not been located.
+- `core/Crash.c` prints signal, address, registers and return addresses, then
+  ends USB transfers before dying. Resolve the addresses with `addr2line -e`
+  on the matching unstripped `build/cp-app/cp-app`. stdout is line-buffered
+  in verbose runs.
+- `openentuned` no longer relaunches `cp-app` after a crash until the phone is
+  unplugged.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

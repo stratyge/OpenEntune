@@ -18,6 +18,9 @@
 #define MEM_LIBC_MALLOC 1
 #define MEMP_MEM_MALLOC 1
 #define MEM_ALIGNMENT 4
+/* The 14-byte Ethernet header otherwise leaves every IP/TCP header 2 bytes off a word boundary, which ARM's
+ * multi-word loads cannot take and the car's kernel does not reliably emulate. Ncm.c adds and drops these bytes. */
+#define ETH_PAD_SIZE 2
 
 #define LWIP_IPV4 1
 #define LWIP_IPV6 1

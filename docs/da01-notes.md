@@ -251,6 +251,11 @@ times without needing the new retry. The unit reset again after Spotify play.
 - **Tones**: `tone_test` could not open card 1 for the first rounds (`-22`),
   and once it had, stock `io-media` failed the same way on `pcmC1D0p`. The
   stock player and we exclude each other on card 1.
+  A recording made in the van has the 330 Hz tone (card 1) on the speakers
+  with the stock source on Bluetooth Audio (paused) and on USB, not on FM. The
+  880 Hz tone (card 3) is not in it at all. So card 1 is the right output, and
+  projection audio needs one of those two sources selected. Whether CarPlay
+  music itself is audible that way has not been tested.
 - Decoding is still far too slow for 30 fps. The profile line now also shows
   the thread's own CPU time, to tell slow code from preemption. The kernel runs
   with `-ae` (slow emulation of misaligned access), but our compiler does not

@@ -320,7 +320,35 @@ Changed in phonetest12: signing gives up after 1.5 s instead of 10 and resets th
 chip; `openentuned` logs CPU use by process name and thread every 10 s; the
 launcher no longer runs `pidin` or `sloginfo`.
 
-phonetest11 and 12 have not run on the unit yet.
+## Twelfth phone test (2026-12-31): no sound or microphone in phone calls
+
+Three runs of phonetest12 (up to 25 min). CarPlay came up on the first plug-in
+each time, without a stall of the Apple chip. Four calls in run 3 had no sound
+in either direction.
+
+- **Our side of the calls ran.** The iPhone opened a telephony stream (16 kHz
+  mono) each time, all of it was played without underruns, and in calls 2 to 4
+  the microphone delivered 50 frames/s that were sent on. Whether either held
+  sound or silence was not logged.
+- **Call sound used a format never heard on this unit:** 48 kHz mono. Music and
+  prompts, which are audible, are 44.1 kHz stereo on the same device. Not proven
+  to be the cause.
+- **The first microphone capture delivered nothing** (0 frames in 7 s). It was
+  the first one after enabling ECNR; that call was also already running when
+  CarPlay connected.
+- **Not ruled out:** the stock Bluetooth hands-free link to the same iPhone. If
+  stock sees the call there, it may mute its USB source. Which source was
+  selected in run 3 is not known either.
+- **Music around prompts:** no "playback buffer full" in run 2, after four
+  finished prompts (one for each prompt before phonetest11).
+- **Almost half of the decoded frames were not shown**, even with 30 to 40 % of
+  the CPU idle: any waiting frame made `openentuned` skip. Showing one costs 5 ms,
+  decoding it 30 (CPU time).
+
+Changed in phonetest13: every stream is played as 44.1 kHz stereo; a capture
+without data after 1.5 s is started again; the log has the level of each call's
+sound and microphone (no audio is kept) and AirPlay commands we ignore; frames
+are skipped only with more than 3 waiting. Not run on the unit yet.
 
 ## Build fixes made along the way (not DA01-specific)
 

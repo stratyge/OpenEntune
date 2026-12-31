@@ -4,9 +4,10 @@
  * Wired CarPlay uses LPCM in RTP: 12-byte header, payload encrypted with
  * ChaCha20-Poly1305 (AAD = header bytes 4..11, nonce = 4 zero bytes + last 8
  * bytes of the packet) and a 64-bit little-endian counter after the tag.
- * Samples are big-endian S16.  Output is converted to interleaved S16 at
- * 48 kHz with the GPLv3 reference's polyphase resampler (HqResample.h) and
- * sent to openentuned as AudioStreamMedia or AudioStreamGuidance.
+ * Samples are big-endian S16.  Every stream is converted to 44.1 kHz stereo,
+ * the format DA01's output is known to play, with the GPLv3 reference's
+ * polyphase resampler (HqResample.h) and sent to openentuned as
+ * AudioStreamMedia or AudioStreamGuidance.
  */
 #include "media/audio/AudioReceiver.hpp"
 
@@ -19,6 +20,7 @@
 #include "media/audio/AudioFormat.h"
 #include "media/audio/HqResample.h"
 #include "media/audio/Swap16.h"
+#include "media/audio/Level.hpp"
 #include "net/Net.h"
 #include "openentune/IpcProtocol.hpp"
 #include "platform/PlatformBridge.hpp"
@@ -28,6 +30,8 @@
 namespace openentune {
 namespace carplay {
 
+static constexpr int kOutRate = 44100;
+
 struct AudioReceiver::Stream {
   int type = 0;
   int dataFd = -1;
@@ -36,7 +40,8 @@ struct AudioReceiver::Stream {
   unsigned char key[32] = {};
   int inRate = 48000;
   int channels = 2;
-  int outRate = 48000;
+  int outRate = kOutRate;
+  Level level;
   uint32_t stream = openentune::ipc::AudioStreamMedia;
   std::thread thread;
   std::atomic<bool> stop{false};
@@ -56,6 +61,9 @@ struct AudioReceiver::Stream {
   ~Stream() {
     stop.store(true);
     if (thread.joinable()) thread.join();
+    if (packets != 0)
+      cpLogv("audio %d: ended after %llu packets, %s", type,
+             (unsigned long long)packets, level.text().c_str());
     if (dataFd >= 0) net_close(dataFd);
     if (controlFd >= 0) net_close(controlFd);
   }
@@ -65,22 +73,29 @@ namespace {
 
 struct EmitCtx {
   std::vector<int16_t> *out;
-  int channels;
 };
 
 void emitStereo(void *ctx, int l, int r) {
   auto *e = static_cast<EmitCtx *>(ctx);
-  if (e->channels == 1) {
-    e->out->push_back((int16_t)std::max(-32768, std::min(32767, l)));
-  } else {
-    e->out->push_back((int16_t)std::max(-32768, std::min(32767, l)));
-    e->out->push_back((int16_t)std::max(-32768, std::min(32767, r)));
-  }
+  e->out->push_back((int16_t)std::max(-32768, std::min(32767, l)));
+  e->out->push_back((int16_t)std::max(-32768, std::min(32767, r)));
+}
+
+/* Making the 16 kHz table takes a while on the target: do it before a call. */
+void prepareResamplers() {
+  static std::atomic<bool> done{false};
+  if (done.exchange(true)) return;
+  std::thread([]() {
+    hqrs_table(16000, kOutRate);
+    hqrs_table(48000, kOutRate);
+  }).detach();
 }
 
 }  // namespace
 
-AudioReceiver::AudioReceiver(PlatformBridge &platform) : platform_(platform) {}
+AudioReceiver::AudioReceiver(PlatformBridge &platform) : platform_(platform) {
+  prepareResamplers();
+}
 
 AudioReceiver::~AudioReceiver() { close(-1); }
 
@@ -108,13 +123,10 @@ bool AudioReceiver::open(int type, const char *audioType,
   s->stream = (type == 101 || at != "media")
                   ? openentune::ipc::AudioStreamGuidance
                   : openentune::ipc::AudioStreamMedia;
-  /* DA01's output runs at 44.1 kHz: pass that rate through, instead of
-   * converting to 48 kHz here only for io-audio to convert it back. */
-  if (s->inRate == 44100) {
-    s->outRate = 44100;
-  } else if (s->inRate != 48000) {
-    if (hqrs_init(&s->resampler, (unsigned)s->inRate, 48000) == 0)
-      s->useResampler = true;
+  if (s->inRate != kOutRate) {
+    s->useResampler =
+        hqrs_init(&s->resampler, (unsigned)s->inRate, kOutRate) == 0;
+    if (!s->useResampler) s->outRate = s->inRate;
   }
   unsigned short dp = 0, cp = 0;
   s->dataFd = net_udp(0, &dp);
@@ -128,7 +140,7 @@ bool AudioReceiver::open(int type, const char *audioType,
   if (controlPort) *controlPort = cp;
   streams_[type - 100] = s;
   s->thread = std::thread([this, s]() { run(s); });
-  cpLogv("audio %d (%s): LPCM %u Hz %d ch -> %d Hz, ports %u/%u", type,
+  cpLogv("audio %d (%s): LPCM %u Hz %d ch -> %d Hz 2 ch, ports %u/%u", type,
         at.c_str(), (unsigned)s->inRate, s->channels, s->outRate, dp, cp);
   return true;
 }
@@ -203,12 +215,13 @@ void AudioReceiver::process(Stream *s, const unsigned char *pkt, unsigned n) {
 
   std::vector<int16_t> &out = s->out;
   out.clear();
-  if (!s->useResampler) {
+  if (!s->useResampler && s->channels == 2) {
     /* No rate conversion: the payload is already the output sample stream,
      * only big-endian instead of host little-endian. */
     out.resize((size_t)pcmBytes / 2u);
     if (!out.empty())
       cp_swap16(plain, reinterpret_cast<uint8_t *>(out.data()), pcmBytes);
+    s->level.add(out.data(), out.size());
     uint64_t t2 = s->prof ? cpThreadCpuNs() : 0;
     if (!out.empty()) {
       platform_.sendAudio(s->stream, (uint32_t)s->outRate,
@@ -223,18 +236,22 @@ void AudioReceiver::process(Stream *s, const unsigned char *pkt, unsigned n) {
   s->swapped.resize(pcmBytes / 2u);
   cp_swap16(plain, reinterpret_cast<uint8_t *>(s->swapped.data()), pcmBytes);
   const int16_t *pcm = s->swapped.data();
-  out.reserve((size_t)frames * (unsigned)s->channels * 2u + 8u);
-  EmitCtx ctx{&out, s->channels};
+  s->level.add(pcm, s->swapped.size());
+  /* Rate ratio at most 5.5 (8 to 44.1 kHz), two channels. */
+  out.reserve((size_t)frames * 12u + 8u);
+  EmitCtx ctx{&out};
   for (unsigned i = 0; i < frames; ++i) {
     const int16_t *f = pcm + i * (unsigned)s->channels;
     int l = f[0];
     int r = s->channels > 1 ? f[1] : l;
-    hqrs_push(&s->resampler, l, r, emitStereo, &ctx);
+    if (s->useResampler)
+      hqrs_push(&s->resampler, l, r, emitStereo, &ctx);
+    else
+      emitStereo(&ctx, l, r);
   }
   uint64_t t2 = s->prof ? cpThreadCpuNs() : 0;
   if (!out.empty()) {
-    platform_.sendAudio(s->stream, (uint32_t)s->outRate,
-                        (uint32_t)s->channels,
+    platform_.sendAudio(s->stream, (uint32_t)s->outRate, 2u,
                         reinterpret_cast<const uint8_t *>(out.data()),
                         out.size() * sizeof(int16_t));
   }

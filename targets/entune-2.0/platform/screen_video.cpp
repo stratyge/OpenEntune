@@ -580,10 +580,11 @@ void ScreenVideo::decodePending() {
     UWORD32 consumed = decOp.s_ivd_video_decode_op_t.u4_num_bytes_consumed;
 
     if (decOp.s_ivd_video_decode_op_t.u4_output_present) {
-      /* Behind: show only some of the waiting frames.  Every one still has to
-       * be decoded, but converting and posting it is saved. */
+      /* Far behind: show only some of the waiting frames.  Every one still has
+       * to be decoded, but converting and posting it is saved: about 5 ms of
+       * 40, so up to the 3 frames cp-app lets wait it is better to show all. */
       const uint64_t shown = nowNs();
-      if (backlog_ > 0 && shown - lastPresentNs_ < 100000000ull) {
+      if (backlog_ > 3 && shown - lastPresentNs_ < 100000000ull) {
         ++skipped_;
       } else {
         lastPresentNs_ = shown;

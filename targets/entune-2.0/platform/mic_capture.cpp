@@ -125,6 +125,8 @@ class SoundVoiceIn {
   int addFailLogs_ = 0;
   int mismatchLogs_ = 0;
   unsigned long frames_ = 0;
+  std::chrono::steady_clock::time_point startedAt_;
+  int silentRestarts_ = 0;
 };
 
 SoundVoiceIn::~SoundVoiceIn() { shutdown(); }
@@ -327,6 +329,7 @@ void SoundVoiceIn::workerLoop() {
     }
 
     if (doStart) {
+      silentRestarts_ = 0;
       bool started = doStartCapture();
       {
         std::lock_guard<std::mutex> lock(mu_);
@@ -350,6 +353,20 @@ void SoundVoiceIn::workerLoop() {
       }
     } else if (doPoll) {
       pollMessages(callback);
+      /* Seen on DA01: the first capture after enabling ECNR started without an
+       * error but never delivered a buffer; the next one worked. */
+      if (frames_ == 0 && silentRestarts_ < 3 &&
+          std::chrono::steady_clock::now() - startedAt_ >
+              std::chrono::milliseconds(1500)) {
+        ++silentRestarts_;
+        logf("microphone: no audio after 1.5 s, starting again (%d)",
+             silentRestarts_);
+        doStopCapture();
+        if (!doStartCapture()) {
+          std::lock_guard<std::mutex> lock(mu_);
+          capturingWorker_ = false;
+        }
+      }
     }
   }
 }
@@ -489,6 +506,7 @@ bool SoundVoiceIn::doStartCapture() {
     return false;
   }
 
+  startedAt_ = std::chrono::steady_clock::now();
   logi("microphone: Sound VoiceIn capture started (list=%u dev=%u, "
        "16 kHz mono s16, %dx%zu B, ECNR %s)",
        (unsigned)listId_, devId_, kBufCount, kBufBytes,

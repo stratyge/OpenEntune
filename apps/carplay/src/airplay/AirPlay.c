@@ -1201,6 +1201,8 @@ static void handle_command(const struct bp *body) {
         bp_set(p, "adjacentViewAreas", bp_array());
         bp_set(p, "animationDurationMillis", bp_int(0));
         send_simple("updateViewArea", p);
+    } else {
+        sayv("airplay: command %s not handled", type);
     }
 }
 

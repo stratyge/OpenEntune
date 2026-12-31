@@ -2,6 +2,7 @@
  * microphone RTP/ChaCha20-Poly1305 packetizer.
  * SPDX-License-Identifier: GPL-3.0-only
  */
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -9,6 +10,8 @@
 #include "core/Compat.h"
 #include "crypto/Crypto.h"
 #include "media/audio/AudioFormat.h"
+#include "media/audio/HqResample.h"
+#include "media/audio/Level.hpp"
 #include "media/mic/MicSender.hpp"
 #include "media/video/H264.hpp"
 #include "net/Net.h"
@@ -61,6 +64,34 @@ int main() {
         "8 kHz mono LPCM format");
   check(audio_format_lpcm(0x400000ULL, &codec, &rate, &ch) != 0,
         "wireless AAC-LC rejected on wired path");
+
+  // Call audio: a 400 Hz tone from 16 kHz to 44.1 kHz.
+  hqrs hq{};
+  check(hqrs_init(&hq, 16000, 44100) == 0, "16 to 44.1 kHz table");
+  check(hqrs_init(&hq, 48000, 44100) == 0, "48 to 44.1 kHz table");
+  hqrs_init(&hq, 16000, 44100);
+  std::vector<int16_t> tone;
+  Level level;
+  for (int i = 0; i < 16000; ++i) {
+    const int v = (int)(10000 * std::sin(2 * M_PI * 400 * i / 16000));
+    hqrs_push(&hq, v, v,
+              [](void *ctx, int l, int) {
+                static_cast<std::vector<int16_t> *>(ctx)->push_back(
+                    (int16_t)l);
+              },
+              &tone);
+  }
+  level.add(tone.data(), tone.size());
+  int rising = 0;
+  /* The filter rings around zero for the first 5 ms. */
+  for (size_t i = 220; i < tone.size(); ++i)
+    if (tone[i - 1] < 0 && tone[i] >= 0) ++rising;
+  check(tone.size() >= 44095 && tone.size() <= 44105 && rising >= 397 &&
+            rising <= 399,
+        "call audio keeps its length and pitch");
+  check(level.text().find("peak 99") != std::string::npos ||
+            level.text().find("peak 100") != std::string::npos,
+        "call audio keeps its level");
 
   // Microphone packetizer: send one 20 ms packet to a loopback UDP port.
   unsigned short rxPort = 0;

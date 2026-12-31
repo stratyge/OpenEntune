@@ -9,6 +9,7 @@
 
 #include "core/Compat.h"
 #include "media/audio/HqResample.h"
+#include "media/audio/Level.hpp"
 #include "net/Net.h"
 
 namespace openentune {
@@ -46,6 +47,7 @@ class MicSender {
   unsigned seq_ = 0;
   uint32_t timestamp_ = 0;
   uint64_t counter_ = 0;
+  Level level_;
   int16_t pending_[4096] = {};
   unsigned pendingN_ = 0;
   bool resample_ = false;

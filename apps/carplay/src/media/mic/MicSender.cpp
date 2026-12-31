@@ -36,6 +36,7 @@ bool MicSender::start(const net_addr &to, const unsigned char key[32],
   seq_ = 0;
   timestamp_ = 0;
   counter_ = 0;
+  level_ = Level();
   pendingN_ = 0;
   prof_ = cpProfileEnabled();
   profFrames_ = profPackets_ = profBytes_ = 0;
@@ -56,6 +57,9 @@ bool MicSender::start(const net_addr &to, const unsigned char key[32],
 
 void MicSender::stop() {
   std::lock_guard<std::mutex> lock(mu_);
+  if (running_)
+    cpLogv("mic: ended after %llu packets, %s", (unsigned long long)counter_,
+           level_.text().c_str());
   running_ = false;
   if (fd_ >= 0) {
     net_close(fd_);
@@ -119,6 +123,7 @@ void MicSender::feed(const uint8_t *data, size_t size) {
   if (!running_ || !data || size < 2) return;
   const unsigned frames = (unsigned)(size / 2);
   const int16_t *samples = reinterpret_cast<const int16_t *>(data);
+  level_.add(samples, frames);
   uint64_t t0 = prof_ ? cpThreadCpuNs() : 0;
   for (unsigned i = 0; i < frames; ++i) {
     if (resample_) {

@@ -76,6 +76,7 @@ class ScreenVideo {
   uint64_t postNs_;
   int profileFrames_;
   uint64_t lastProfileNs_ = 0;
+  uint64_t decodeCpuNs_ = 0;
   uint64_t lastPresentNs_ = 0;
   int backlog_ = 0;
   int maxBacklog_ = 0;

@@ -232,6 +232,30 @@ touch worked for about 100 s. Open points from that run:
 
 None of these changes has run on the unit yet.
 
+## Eighth phone test (2026-12-31): first plug-in works, still reboots
+
+CarPlay came up on the first plug-in in about 6 s; the Apple chip signed both
+times without needing the new retry. The unit reset again after Spotify play.
+
+- **Our processes run at priority 150.** The stock USB hook starts the launcher
+  there and everything inherits it, so the "two below" of the previous build
+  meant decoding at 148. The stock `io-media-generic.cfg` decodes video at 11
+  to 21, and its network service starts helpers at 60. The CPU was at 100 %
+  while decoding (54, then 83 ms per frame), so stock threads below 148 hardly
+  ran. `ResourceManager.exe` contains threads that clear and monitor the
+  watchdog; that they were the ones starved is likely, not proven.
+  Decoding now runs at priority 9, below the QNX default of 10.
+- **Frames piled up**: up to 149 were waiting (5 s). `cp-app` now stops reading
+  the screen stream while more than 3 packets are waiting, so that TCP slows
+  the iPhone down. That the iPhone then sends fewer frames is an assumption.
+- **Tones**: `tone_test` could not open card 1 for the first rounds (`-22`),
+  and once it had, stock `io-media` failed the same way on `pcmC1D0p`. The
+  stock player and we exclude each other on card 1.
+- Decoding is still far too slow for 30 fps. The profile line now also shows
+  the thread's own CPU time, to tell slow code from preemption. The kernel runs
+  with `-ae` (slow emulation of misaligned access), but our compiler does not
+  emit such accesses.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

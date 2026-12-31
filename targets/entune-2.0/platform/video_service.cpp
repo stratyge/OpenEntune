@@ -111,17 +111,20 @@ void VideoService::control(uint32_t kind, const char *why) {
 void VideoService::reset() { control(2, "client reset"); }
 
 /* On a single core, decoding must not take CPU time from the stock processes:
- * if they fall behind, the unit resets itself.  Everything here starts at the
- * same priority, so step below it. */
+ * if they fall behind, the unit resets itself.  The stock USB hook starts us at
+ * priority 150, far above the stock UI (io-media decodes video at 11 to 21), so
+ * set an absolute priority just below the QNX default of 10. */
+static const int kSingleCoreDecodePriority = 9;
+
 static void lowerPriorityOnSingleCore() {
   if (_syspage_ptr->num_cpu >= 2) return;
   int policy = 0;
   struct sched_param param;
   int rc = pthread_getschedparam(pthread_self(), &policy, &param);
-  if (rc == 0 && param.sched_priority > 2) {
+  if (rc == 0) {
     const int was = param.sched_priority;
-    param.sched_priority = was > 9 ? was - 2 : was - 1;
-    rc = pthread_setschedparam(pthread_self(), policy, &param);
+    param.sched_priority = kSingleCoreDecodePriority;
+    rc = pthread_setschedparam(pthread_self(), SCHED_RR, &param);
     if (rc == 0) {
       logf("video: single core, decoding at priority %d (was %d)",
            param.sched_priority, was);

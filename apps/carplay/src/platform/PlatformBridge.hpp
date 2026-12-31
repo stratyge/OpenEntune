@@ -7,9 +7,11 @@
  */
 #pragma once
 
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 
 #include "openentune/PlatformClient.hpp"
 
@@ -49,6 +51,9 @@ class PlatformBridge {
   uint32_t sendVideoConfig(const uint8_t *data, size_t size);
   uint32_t sendVideoFrame(const uint8_t *data, size_t size,
                           uint64_t timestamp);
+  // Wait until openentuned has decoded all but maxWaiting of the packets sent.
+  // False on timeout.
+  bool waitVideoDecoded(uint32_t maxWaiting, int timeoutMs);
   uint32_t videoControl(uint32_t kind);
   bool waitVideoControl(uint32_t seq, int timeoutMs = 2000);
 
@@ -68,6 +73,12 @@ class PlatformBridge {
   void sendProjectionState(bool active);
 
  private:
+  uint32_t noteVideoSent(uint32_t id);
+
+  std::mutex videoMutex_;
+  std::condition_variable videoCv_;
+  uint32_t videoSent_ = 0;
+  uint32_t videoDone_ = 0;
   openentune::PlatformClient platform_;
 };
 

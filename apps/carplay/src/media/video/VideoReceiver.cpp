@@ -17,6 +17,8 @@ namespace openentune {
 namespace carplay {
 
 namespace {
+// Packets openentuned may have waiting before we stop reading from the iPhone.
+constexpr uint32_t kMaxWaiting = 3;
 constexpr unsigned char kAud[] = {0, 0, 0, 1, 0x09, 0xf0};
 }
 
@@ -168,6 +170,13 @@ void VideoReceiver::run() {
     config_ = AvcConfig{};
     bool closed = false;
     while (!stop_.load() && !closed) {
+      // A slow decoder must not let frames pile up (seen: 149, 5 s of lag).
+      // Not reading fills the TCP window, so the iPhone has to hold back.
+      // Give up after a second: a lost reply must not stop the picture.
+      if (!platform_.waitVideoDecoded(kMaxWaiting, 1000) && !stalled_) {
+        stalled_ = true;
+        cpLog("video: the decoder has not caught up for 1 s");
+      }
       if (recvFull(c, header_, sizeof(header_), stop_) != 0) break;
       const unsigned size = get32le(header_);
       const unsigned opcode = header_[4];

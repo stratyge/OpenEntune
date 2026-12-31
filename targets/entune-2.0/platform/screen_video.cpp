@@ -101,6 +101,13 @@ void vlogv(const char *fmt, ...) {
   va_end(ap);
 }
 
+/* CPU time of the calling thread: without the time it was preempted. */
+uint64_t threadCpuNs() {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 uint64_t nowNs() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -564,9 +571,11 @@ void ScreenVideo::decodePending() {
     decOp.s_ivd_video_decode_op_t.u4_size = sizeof(ih264d_video_decode_op_t);
 
     uint64_t t0 = profile_ ? nowNs() : 0;
+    const uint64_t cpu0 = profile_ ? threadCpuNs() : 0;
     IV_API_CALL_STATUS_T ret =
         ih264d_api_function(dec, (void *)&decIp, (void *)&decOp);
     uint64_t t1 = profile_ ? nowNs() : 0;
+    if (profile_) decodeCpuNs_ += threadCpuNs() - cpu0;
 
     UWORD32 consumed = decOp.s_ivd_video_decode_op_t.u4_num_bytes_consumed;
 
@@ -595,16 +604,17 @@ void ScreenVideo::decodePending() {
         if (lastProfileNs_ != 0 && t2 > lastProfileNs_)
           fps = (double)profileFrames_ * 1e9 / (double)(t2 - lastProfileNs_);
         lastProfileNs_ = t2;
-        logv("profile: decode %.2f ms, present %.2f ms "
+        logv("profile: decode %.2f ms (cpu %.2f), present %.2f ms "
              "(convert %.2f, post %.2f) (n=%d, fps=%.1f) "
              "cpu %d%%, not shown %d, waiting max %d",
              (double)decodeNs_ / 1e6 / profileFrames_,
+             (double)decodeCpuNs_ / 1e6 / profileFrames_,
              (double)presentNs_ / 1e6 / profileFrames_,
              (double)convertNs_ / 1e6 / profileFrames_,
              (double)postNs_ / 1e6 / profileFrames_, profileFrames_, fps, cpuLoad(),
              skipped_, maxBacklog_);
         skipped_ = maxBacklog_ = 0;
-        decodeNs_ = presentNs_ = convertNs_ = postNs_ = 0;
+        decodeCpuNs_ = decodeNs_ = presentNs_ = convertNs_ = postNs_ = 0;
         profileFrames_ = 0;
       }
     }

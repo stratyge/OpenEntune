@@ -3,6 +3,8 @@
  */
 #include "platform/PlatformBridge.hpp"
 
+#include <chrono>
+
 #include "openentune/IpcProtocol.hpp"
 
 namespace openentune {
@@ -13,6 +15,11 @@ using namespace openentune::ipc;
 PlatformBridge::~PlatformBridge() { close(); }
 
 bool PlatformBridge::connect(int timeoutMs) {
+  platform_.setVideoDoneCallback([this](uint32_t id) {
+    std::lock_guard<std::mutex> lock(videoMutex_);
+    videoDone_ = id;
+    videoCv_.notify_all();
+  });
   return platform_.connect("cp-app", timeoutMs);
 }
 
@@ -40,12 +47,30 @@ void PlatformBridge::setMicCallback(
 }
 
 uint32_t PlatformBridge::sendVideoConfig(const uint8_t *data, size_t size) {
-  return platform_.sendVideoPacket(VideoConfig, 0, data, size);
+  return noteVideoSent(platform_.sendVideoPacket(VideoConfig, 0, data, size));
+}
+
+uint32_t PlatformBridge::noteVideoSent(uint32_t id) {
+  if (id != 0) {
+    std::lock_guard<std::mutex> lock(videoMutex_);
+    videoSent_ = id;
+  }
+  return id;
+}
+
+bool PlatformBridge::waitVideoDecoded(uint32_t maxWaiting, int timeoutMs) {
+  std::unique_lock<std::mutex> lock(videoMutex_);
+  // Signed: the reply for a packet can arrive before its id is noted here.
+  return videoCv_.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&]() {
+    return !platform_.connected() ||
+           (int32_t)(videoSent_ - videoDone_) <= (int32_t)maxWaiting;
+  });
 }
 
 uint32_t PlatformBridge::sendVideoFrame(const uint8_t *data, size_t size,
                                         uint64_t timestamp) {
-  return platform_.sendVideoPacket(VideoFrame, timestamp, data, size);
+  return noteVideoSent(
+      platform_.sendVideoPacket(VideoFrame, timestamp, data, size));
 }
 
 uint32_t PlatformBridge::videoControl(uint32_t kind) {

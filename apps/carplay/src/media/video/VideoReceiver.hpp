@@ -55,6 +55,7 @@ class VideoReceiver {
   std::vector<unsigned char> body_;
   std::vector<uint8_t> plain_;
   std::vector<uint8_t> annexb_;
+  bool stalled_ = false;  // logged once
   bool prof_ = false;
   uint64_t profFrames_ = 0, profBytes_ = 0;
   uint64_t profAeadNs_ = 0, profConvertNs_ = 0, profSendNs_ = 0;

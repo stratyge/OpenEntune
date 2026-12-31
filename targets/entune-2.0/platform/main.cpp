@@ -44,6 +44,7 @@
 #include "acua_input.h"
 #include "audio_output.h"
 #include "cpu_top.h"
+#include "log_mirror.h"
 #include "mic_capture.h"
 #include "platform_log.h"
 #include "selector.h"
@@ -2102,6 +2103,7 @@ int main(int argc, char **argv) {
   }
   findEntunePeripheralPid();
   if (getenv("AA_PROFILE") != nullptr) CpuTop::start();
+  LogMirror::start();
   server.run();
   logi("platform daemon shutting down");
   server.shutdown();

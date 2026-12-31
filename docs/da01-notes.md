@@ -353,6 +353,18 @@ without data after 1.5 s is started again; the log has the level of each call's
 sound and microphone (no audio is kept) and AirPlay commands we ignore; frames
 are skipped only with more than 3 waiting. Not run on the unit yet.
 
+**Run 2 ended in a reset** (driver: when trying to make a call, not a power
+cycle). Its last saved line is at 355.7 s of uptime, with music and a Waze
+prompt playing and the CPU at 96 %; the unit's next start was about 47 s later.
+No telephony stream is in the log, but up to 16 s before the reset can be
+missing. The cause is not known. The four calls in run 3, without music, did not
+reset it.
+
+Changed in phonetest14 (otherwise as 13): `openentuned` saves its log to the
+stick every 2 s (`log_mirror.h`), only the new bytes, in parts of 32 KB. The
+launcher used to copy the whole file each time. That may also lower the 15 % of
+the CPU used by the stick's driver; whether our copying caused it is not known.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

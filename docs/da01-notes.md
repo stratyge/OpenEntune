@@ -76,6 +76,24 @@ throughput. `screen_video.cpp`'s `numCores()` already has an
 `AA_VIDEO_CORES=1` env override ready for single-core testing. This needs
 an actual phone connected (via a USB hub, see above) to answer.
 
+## First phone test (2026-12-31)
+
+The first run with a hub rebooted the unit and never started CarPlay. The
+log was lost with the reboot, so the cause is not proven, but two DA11
+constants had been missed in `openentuned`:
+
+- `platform/main.cpp` `kIpodStockLayouts` had no DA01 row, so the stock iPod
+  insert callback was not disabled, yet `peripheral.exe` was still frozen.
+  DA01 (firmware 01014E): connection pointer `0x1173bc`, insert `0x10d298`,
+  remove `0x10d210`, read from `peripheral.exe` in the unit's own eMMC dump.
+  The callback table at `conn + 0x58` was confirmed in `usbd_connect`.
+  `openentuned` now refuses to launch CarPlay if the callback cannot be
+  disabled, instead of freezing `peripheral.exe` anyway.
+- `platform/mic_capture.cpp` still had the DA11 `_sys_GetPno` offset.
+
+All of these addresses are specific to stock firmware 01014E and must be
+re-derived after any Toyota firmware update.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

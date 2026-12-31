@@ -42,7 +42,8 @@ class SoundVoiceIn {
 
  private:
   static constexpr unsigned short kPno = 0x7f10;
-  static constexpr unsigned kOffGetPno = 0x6a584u;
+  /* DA01 target value; see docs/da01-notes.md. DA11 reference: 0x6a584u. */
+  static constexpr unsigned kOffGetPno = 0x68608u;
   static constexpr size_t kRingBytes = 0x410;
   static constexpr size_t kBufBytes = 640;  /* 20 ms at 16 kHz mono s16 */
   static constexpr int kBufCount = 20;      /* same count as libVBTAudioStream */

@@ -83,6 +83,7 @@ struct IpodStockLayout {
 constexpr IpodStockLayout kIpodStockLayouts[] = {
     {0x117ca0u, 0x0010d700u, 0x0010d678u},  /* pre-0167 */
     {0x118300u, 0x0010d9d4u, 0x0010d94cu},  /* 13TDANNA-DA11_0167 */
+    {0x1173bcu, 0x0010d298u, 0x0010d210u},  /* 13TDANNA-DA01 01014E */
 };
 constexpr unsigned kIpodStockFuncsOffset = 0x58u;
 constexpr int kHandlerTermGraceTicks = 1;   /* 1 x 20 ms */
@@ -112,12 +113,16 @@ pid_t findEntunePeripheralPid() {
   return found;
 }
 
-void setEntuneIpodInsertEnabled(bool enabled) {
+/* Returns true only when the callback is verified to be in the requested
+ * state.  Callers must not freeze peripheral.exe for a CarPlay handoff when
+ * disabling fails: stock would then mishandle the re-enumeration, which can
+ * end in a hard reset of the unit. */
+bool setEntuneIpodInsertEnabled(bool enabled) {
   pid_t pid = findEntunePeripheralPid();
   if (pid <= 0) {
     logf("usb: stock peripheral.exe not found; cannot %s iPod insert callback",
          enabled ? "enable" : "disable");
-    return;
+    return false;
   }
   char path[64];
   snprintf(path, sizeof(path), "/proc/%d/as", (int)pid);
@@ -125,7 +130,7 @@ void setEntuneIpodInsertEnabled(bool enabled) {
   if (fd < 0) {
     logf("usb: cannot open %s to %s stock iPod insert callback: %s", path,
          enabled ? "enable" : "disable", strerror(errno));
-    return;
+    return false;
   }
 
   const IpodStockLayout *layout = nullptr;
@@ -156,13 +161,13 @@ void setEntuneIpodInsertEnabled(bool enabled) {
     logf("usb: stock USB callback table not found (peripheral pid %d); not changing",
          (int)pid);
     close(fd);
-    return;
+    return false;
   }
 
   uint32_t desired = enabled ? layout->insertCb : 0;
   if (funcs[1] == desired) {
     close(fd);
-    return;
+    return true;
   }
   const off_t insert_addr = funcs_addr + 4;
   bool ok = false;
@@ -183,6 +188,7 @@ void setEntuneIpodInsertEnabled(bool enabled) {
     logf("usb: failed to %s stock iPod insert callback (peripheral pid %d): %s",
          enabled ? "enable" : "disable", (int)pid, strerror(errno));
   }
+  return ok;
 }
 
 /* Release a stock peripheral.exe that a previous cp-app paused for the
@@ -805,17 +811,13 @@ class AppHost {
           stockWaitActive_ = false;
           stockWaitReadyAt_ = {};
           vlogf("usb: freezing for CarPlay handoff after stock iPod setup");
-          setEntuneIpodInsertEnabled(false);
-          freezeEntunePeripheral();
-          launchCp(true);
+          launchCpPreFrozen();
         }
       } else if (stockNow >= stockWaitDeadline_) {
         stockWaitActive_ = false;
         stockWaitReadyAt_ = {};
         logf("usb: stock Entune iPod setup timed out; launching cp-app fallback");
-        setEntuneIpodInsertEnabled(false);
-        freezeEntunePeripheral();
-        launchCp(true);
+        launchCpPreFrozen();
       } else {
         stockWaitReadyAt_ = {};
       }
@@ -1137,13 +1139,25 @@ class AppHost {
     launchApp(aaPath_, "aa-app", ChildAA, true);
   }
 
+  void launchCpPreFrozen() {
+    if (!setEntuneIpodInsertEnabled(false)) {
+      logf("usb: not launching cp-app: stock iPod insert callback is still active");
+      return;
+    }
+    freezeEntunePeripheral();
+    launchCp(true);
+  }
+
   void launchCp(bool preFrozen = false) {
     if (child_ > 0) return;
     if (!preFrozen) {
       /* Non-prefrozen launches come from the selector while stock is still
        * running; clear the callback while /proc/<pid>/as is readable. */
       resumeEntunePeripheral();
-      setEntuneIpodInsertEnabled(false);
+      if (!setEntuneIpodInsertEnabled(false)) {
+        logf("usb: not launching cp-app: stock iPod insert callback is still active");
+        return;
+      }
     }
     std::vector<std::string> extraEnv;
     if (preFrozen) {

@@ -288,6 +288,13 @@ the video connection to 16 KB (`net_limit_window`). Every 100 frames
 `openentuned` logs which processes and own threads used the CPU ("cpu use:"),
 from the kernel's CPU-time clocks, without opening any stock process.
 
+- **Music skipped around Waze prompts.** Each of the seven prompts in the log is
+  followed by one "playback buffer full" on the music stream. When a prompt
+  ended, `openentuned` closed its output on the thread that also delivers the
+  music, and closing waits for the device to play out; the music buffer lasts
+  about 0.1 s. Finished streams are now closed on a thread of their own, and
+  "closed in N ms" is logged. The length of the wait was not measured before.
+
 None of these changes has run on the unit yet.
 
 ## Build fixes made along the way (not DA01-specific)

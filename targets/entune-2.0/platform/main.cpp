@@ -1638,11 +1638,18 @@ class Server {
         if (!isActive(conn)) return;
         AudioReset hdr;
         if (!payloadAs(data, len, hdr)) return;
-        std::lock_guard<std::mutex> lock(audioMutex_);
-        if (hdr.stream == AudioStreamGuidance) {
-          audioGuidance_.reset();
-        } else {
-          audioMedia_.reset();
+        std::unique_ptr<AudioOutput> old;
+        {
+          std::lock_guard<std::mutex> lock(audioMutex_);
+          old = std::move(hdr.stream == AudioStreamGuidance ? audioGuidance_
+                                                            : audioMedia_);
+        }
+        /* Closing waits until the device has played what it holds.  This thread
+         * also delivers the other stream, whose buffer lasts about 0.1 s: music
+         * skipped at the end of every navigation prompt. */
+        if (old) {
+          std::thread([out = std::move(old)]() mutable { out.reset(); })
+              .detach();
         }
         break;
       }

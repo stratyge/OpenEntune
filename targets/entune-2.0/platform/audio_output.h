@@ -184,8 +184,13 @@ class AudioOutput {
 
   void closePcm() {
     if (pcm_ != nullptr) {
+      const auto start = std::chrono::steady_clock::now();
       snd_pcm_plugin_flush(pcm_, SND_PCM_CHANNEL_PLAYBACK);
       snd_pcm_close(pcm_);
+      vlogf("%s: closed in %d ms, %llu underrun(s)", tag_,
+            (int)std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start).count(),
+            underruns_);
       pcm_ = nullptr;
       fd_ = -1;
     }
@@ -306,7 +311,7 @@ class AudioOutput {
         status.status == SND_PCM_STATUS_ERROR ||
         status.status == SND_PCM_STATUS_READY) {
       ++underruns_;
-      if (underruns_ <= 3 || underruns_ % 100 == 0) {
+      if (underruns_ <= 50 || underruns_ % 100 == 0) {
         logf("%s: underrun/error status %d, preparing (count %llu)", tag_,
              status.status, (unsigned long long)underruns_);
       }

@@ -17,6 +17,7 @@
  */
 #include "screen_video.h"
 
+#include "cpu_top.h"
 #include "openentune/Logging.h"
 #include "system_status.h"
 
@@ -613,6 +614,9 @@ void ScreenVideo::decodePending() {
              (double)convertNs_ / 1e6 / profileFrames_,
              (double)postNs_ / 1e6 / profileFrames_, profileFrames_, fps, cpuLoad(),
              skipped_, maxBacklog_);
+        static CpuTop top;
+        const std::string users = top.sample(t2);
+        if (!users.empty()) logv("cpu use: %s", users.c_str());
         skipped_ = maxBacklog_ = 0;
         decodeCpuNs_ = decodeNs_ = presentNs_ = convertNs_ = postNs_ = 0;
         profileFrames_ = 0;

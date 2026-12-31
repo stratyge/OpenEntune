@@ -70,6 +70,13 @@ int net_tcp_listen(unsigned short port, unsigned short* bound)
     return s;
 }
 
+int net_limit_window(int s, int max)
+{
+    (void)s;
+    (void)max;
+    return -1;
+}
+
 int net_accept(int s, struct net_addr* peer, int timeout_ms)
 {
     struct sockaddr_in a;

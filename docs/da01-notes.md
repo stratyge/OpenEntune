@@ -261,6 +261,35 @@ times without needing the new retry. The unit reset again after Spotify play.
   with `-ae` (slow emulation of misaligned access), but our compiler does not
   emit such accesses.
 
+## Ninth phone test (2026-12-31): sound works, no reboots, video lags
+
+Two runs of phonetest9. Neither rebooted, which supports the theory that
+decoding at priority 150 starved the stock processes, but does not prove it.
+
+- **Sound works with the stock source on USB**: Spotify and Waze were both
+  audible. The first run, with Bluetooth Audio selected and paused, had no
+  Spotify sound. Why the two differ is not known; the log of the first run was
+  not kept.
+- **The picture lagged badly.** A frame needed about 32 ms of CPU time to decode
+  but took 63 to 496 ms, with the CPU at 100 %. Several times (around 246, 383
+  and 507 s) the decoder got almost no CPU for 20 to 60 s and up to 32 packets
+  waited.
+- **Likely cause: our own test logger.** It ran at priority 10, just above the
+  decoder at 9, and repeated `pidin ar` and `sloginfo`, which take many seconds
+  on this unit. It finished 115 rounds in about 510 s; the pauses alone should
+  have taken about half of that. Not measured directly.
+- **64 KB of video could be on the way** in the TCP window: some 20 frames, over
+  2 s at 8 frames/s, in addition to the three packets allowed to wait.
+- The menu came late because `tone_test` was still on the stick (94 s).
+
+Changed for the next run: the launcher runs `pidin ar` and `sloginfo` once at
+the start, then copies one log every 10 s; the tone test is gone. `cp-app` limits
+the video connection to 16 KB (`net_limit_window`). Every 100 frames
+`openentuned` logs which processes and own threads used the CPU ("cpu use:"),
+from the kernel's CPU-time clocks, without opening any stock process.
+
+None of these changes has run on the unit yet.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

@@ -24,6 +24,11 @@ int net_accept(int s, struct net_addr *peer, int timeout_ms);
 int net_recv(int s, void *b, int n, int timeout_ms);
 int net_recv_all(int s, void *b, int n, int timeout_ms);
 int net_pending(int s);
+/* Call after reading: lets the sender have at most about max bytes in flight or
+ * unread here, instead of the 64 KB of the stack.  The window shrinks as data
+ * arrives, so nothing already offered is refused.  Returns the bytes the sender
+ * may send now, -1 if unknown. */
+int net_limit_window(int s, int max);
 int net_send(int s, const void *b, int n);
 void net_send_timeout(int s, int ms);
 int net_resent(int s);

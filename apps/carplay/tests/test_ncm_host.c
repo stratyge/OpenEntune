@@ -70,7 +70,7 @@ static const unsigned char CAR[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55}, PHONE[
 static int car(void)
 {
     unsigned short port;
-    int l, c, u, total = 0;
+    int l, c, u, total = 0, offered = 0;
     unsigned char b[8192];
     struct net_addr from;
     if (ncm_start_again_due(9000, 1000, 0, 0) || ncm_start_again_due(6900, 1000, 5000, 0) ||
@@ -96,10 +96,13 @@ static int car(void)
             break;
         net_send(c, b, n);
         total += n;
+        offered = net_limit_window(c, 16384);
+        if (offered > 16384 && total > 1 << 20)
+            return say("car: window still %d after %d bytes", offered, total), 1;
     }
     if (ncm_start_again(ms_now() + 60000, 1))
         return say("car: repeat although the phone connected"), 1;
-    say("car: echoed %d bytes", total);
+    say("car: echoed %d bytes, last window %d", total, offered);
     for (;;) {
         const int n = net_recvfrom(u, b, sizeof(b), 3000, &from);
         if (n <= 0)

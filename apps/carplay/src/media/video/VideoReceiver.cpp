@@ -19,6 +19,9 @@ namespace carplay {
 namespace {
 // Packets openentuned may have waiting before we stop reading from the iPhone.
 constexpr uint32_t kMaxWaiting = 3;
+// Bytes the iPhone may have on the way.  A frame is about 3 KB, so the 64 KB of
+// the stack held some 20 frames: over 2 s of lag at 8 frames/s.
+constexpr int kWindow = 16 * 1024;
 constexpr unsigned char kAud[] = {0, 0, 0, 1, 0x09, 0xf0};
 }
 
@@ -186,6 +189,7 @@ void VideoReceiver::run() {
       }
       body_.resize(size ? size : 1);
       if (size && recvFull(c, body_.data(), size, stop_) != 0) break;
+      net_limit_window(c, kWindow);
       if (!handleMessage(body_.data(), size, opcode)) closed = true;
     }
     net_close(c);

@@ -19,6 +19,8 @@
 
 static int g_timeout[MAX_SOCKETS];   /* the receive timeout set on each socket (ms + 1; 0 = none set yet) */
 
+static int g_withheld[MAX_SOCKETS];  /* bytes of the receive window kept back by net_limit_window() */
+
 static void timeout(int s, int ms)
 {
     struct timeval tv;
@@ -130,6 +132,7 @@ int net_accept(int s, struct net_addr* peer, int timeout_ms)
         return -1;
     }
     g_timeout[c] = 0;
+    g_withheld[c] = 0;
     {
         const int one = 1;
         lwip_setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
@@ -147,6 +150,33 @@ int net_recv(int s, void* b, int n, int timeout_ms)
     if (r < 0)
         return errno == EAGAIN || errno == EWOULDBLOCK ? -2 : -1;
     return r;
+}
+
+int net_limit_window(int s, int max)
+{
+    const struct lwip_sock* k;
+    int offered = -1;
+    if (s < 0 || s >= MAX_SOCKETS)
+        return -1;
+    LOCK_TCPIP_CORE();
+    k = lwip_socket_dbg_get_socket(s);
+    if (k && k->conn && k->conn->pcb.tcp && k->conn->pcb.tcp->state == ESTABLISHED) {
+        struct tcp_pcb* p = k->conn->pcb.tcp;
+        int left = TCP_WND - max - g_withheld[s];
+        offered = (int)(s32_t)(p->rcv_ann_right_edge - p->rcv_nxt);
+        if (offered < 0)
+            offered = 0;
+        /* never below what the sender was already told it may send */
+        if (left > (int)p->rcv_wnd - offered)
+            left = (int)p->rcv_wnd - offered;
+        if (left > 0) {
+            p->rcv_wnd = (tcpwnd_size_t)(p->rcv_wnd - left);
+            g_withheld[s] += left;
+            tcp_update_rcv_ann_wnd(p);
+        }
+    }
+    UNLOCK_TCPIP_CORE();
+    return offered;
 }
 
 int net_pending(int s)

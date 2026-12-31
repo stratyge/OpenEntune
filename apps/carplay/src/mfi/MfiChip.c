@@ -38,9 +38,21 @@ static const uint16_t kSpiMgrId = 0xf001u;
 static const uint16_t kSpiMsgWrite = 2;
 static const uint16_t kSpiMsgExchange = 3;
 static const uint32_t kSpiDevDefault = 0xffffu;
-static const uint32_t kSpiDevFlag = 0x40000000u; /* set by stock per transfer */
 static const uint32_t kSpiMode = 0xb08u;
-static const uint32_t kSpiClockHz = 75000u;
+
+/* First the stock settings, then fallbacks (125 kHz is the bus default).
+ * Flag 0x40000000 locks the device to this descriptor until close; while
+ * another client holds the lock, spi-master answers EPERM. */
+static const struct SpiVariant {
+    uint32_t flag;
+    uint32_t clock;
+} kVariants[] = {
+    {0x40000000u, 75000u},
+    {0u, 75000u},
+    {0x40000000u, 125000u},
+    {0u, 125000u},
+};
+enum { kVariantCount = sizeof(kVariants) / sizeof(kVariants[0]) };
 
 static const uint8_t kRegDeviceVersion = 0x00;
 static const uint8_t kRegDeviceId = 0x04;
@@ -89,6 +101,8 @@ typedef char spi_msg_size[sizeof(struct SpiMsg) == 16 ? 1 : -1];
 static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
 static int g_fd = -1;
 static uint32_t g_device;
+static uint32_t g_flag;
+static int g_trace; /* transfers still to be logged */
 static volatile uint8_t *g_gpio[BANKS];
 static int g_was_on;
 static int g_failed;
@@ -217,9 +231,21 @@ static int spi_devctl(uint32_t dcmd, uint32_t nbytes, uint32_t *device,
     return MsgSendv(g_fd, siov, in ? 3 : 2, riov, out ? 2 : 0) == -1 ? -1 : 0;
 }
 
+static int spi_setup_locked(const struct SpiVariant *v) {
+    uint32_t cfg[2];
+    uint32_t device = g_device;
+    cfg[0] = kSpiMode;
+    cfg[1] = v->clock;
+    g_flag = v->flag;
+    if (spi_devctl(kDcmdSpiSetCfg, 0xc, &device, cfg, sizeof(cfg), 0, 0)) {
+        say("mfi: SPI setup failed: %s", strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
 static int spi_open_locked(void) {
     struct SpiInfo info;
-    uint32_t cfg[2];
     uint32_t device = kSpiDevDefault;
     memset(&info, 0, sizeof(info));
     g_fd = open(kSpiPath, O_RDWR);
@@ -233,13 +259,6 @@ static int spi_open_locked(void) {
         goto fail;
     }
     g_device = info.device;
-    cfg[0] = kSpiMode;
-    cfg[1] = kSpiClockHz;
-    device = g_device;
-    if (spi_devctl(kDcmdSpiSetCfg, 0xc, &device, cfg, sizeof(cfg), 0, 0)) {
-        say("mfi: SPI setup failed: %s", strerror(errno));
-        goto fail;
-    }
     sayv("mfi: %s device 0x%x \"%.16s\", was mode 0x%x at %u Hz", kSpiPath,
          (unsigned)info.device, info.name, (unsigned)info.mode,
          (unsigned)info.clock);
@@ -250,21 +269,46 @@ fail:
     return -1;
 }
 
-static int spi_part_locked(const unsigned char *tx, unsigned char *rx,
-                           size_t len) {
+static long spi_send(const unsigned char *tx, unsigned char *rx, size_t len) {
     struct SpiMsg m;
     iov_t siov[2], riov[1];
-    if (wait_ready_locked()) return -1;
     m.type = _IO_MSG;
     m.combine_len = sizeof(m);
     m.mgrid = kSpiMgrId;
     m.subtype = rx ? kSpiMsgExchange : kSpiMsgWrite;
-    m.device = g_device | kSpiDevFlag;
+    m.device = g_device | g_flag;
     m.len = (uint32_t)len;
     SETIOV(&siov[0], &m, sizeof(m));
     SETIOV(&siov[1], (void *)tx, len);
     SETIOV(&riov[0], rx, len);
-    return MsgSendv(g_fd, siov, 2, riov, rx ? 1 : 0) == -1 ? -1 : 0;
+    return MsgSendv(g_fd, siov, 2, riov, rx ? 1 : 0);
+}
+
+static int spi_part_locked(const unsigned char *tx, unsigned char *rx,
+                           size_t len) {
+    long rc;
+    int err, pin;
+    if (wait_ready_locked()) {
+        if (g_trace > 0) {
+            --g_trace;
+            sayv("mfi:   ready pin stayed low");
+        }
+        return -1;
+    }
+    if (rx) memset(rx, 0x55, len); /* tells "no data" from "zeros" */
+    errno = 0;
+    rc = spi_send(tx, rx, len);
+    err = rc == -1 ? errno : 0;
+    if (g_trace > 0) {
+        const unsigned char *r = rx ? rx : tx;
+        --g_trace;
+        pin = (gpio_get(BANK2, kGpioDataIn) & kPinReady) != 0;
+        sayv("mfi:   %s %u: tx %02x %02x, %s %02x %02x, rc %ld errno %d (%s), "
+             "ready %d", rx ? "exchange" : "write", (unsigned)len, tx[0],
+             len > 1 ? tx[1] : 0, rx ? "rx" : "-", r[0], len > 1 ? r[1] : 0,
+             rc, err, err ? strerror(err) : "ok", pin);
+    }
+    return rc == -1 ? -1 : 0;
 }
 
 static int chip_write_locked(uint8_t reg, const unsigned char *data,
@@ -307,31 +351,57 @@ static int read_retry_locked(uint8_t reg, unsigned char *out, size_t len,
     return -1;
 }
 
+/* An answer that a dead or silent bus (all 00, all ff, filler) cannot give. */
+static int plausible(const unsigned char *b, size_t n) {
+    size_t i;
+    for (i = 0; i < n; ++i)
+        if (b[i] != 0x00 && b[i] != 0xff && b[i] != 0xaa && b[i] != 0x55)
+            return 1;
+    return 0;
+}
+
 static int read_identity_locked(void) {
-    unsigned i;
-    /* Single registers: reading several at once is not proven over SPI. */
+    unsigned char lb[2];
+    unsigned i, len;
+    memset(g_version, 0, sizeof(g_version));
+    if (wait_ready_locked()) return -1; /* do not time out on every register */
+    /* The certificate length decides: stock reads it, and it must make sense.
+     * Versions are informative; read one at a time because reading several
+     * registers at once is not proven over SPI. */
     for (i = 0; i < 4; ++i)
-        if (chip_read_locked((uint8_t)(kRegDeviceVersion + i), g_version + i,
-                             1))
-            return -1;
-    if (chip_read_locked(kRegDeviceId, g_version + 4, 4)) return -1;
-    return g_version[0] == 0x00 || g_version[0] == 0xff ? -1 : 0;
+        chip_read_locked((uint8_t)(kRegDeviceVersion + i), g_version + i, 1);
+    chip_read_locked(kRegDeviceId, g_version + 4, 4);
+    if (chip_read_locked(kRegCertLen, lb, 2)) return -1;
+    len = be16(lb);
+    return plausible(lb, 2) && len >= 256 && len <= sizeof(g_cert) ? 0 : -1;
 }
 
 static int open_locked(void) {
-    int tries;
+    int i;
     if (g_fd >= 0) return 0;
     if (gpio_map_locked()) goto fail;
     if (spi_open_locked()) goto fail;
-    for (tries = 1; tries <= 3; ++tries) {
+    for (i = 0; i < kVariantCount; ++i) {
+        const struct SpiVariant *v = &kVariants[i];
+        g_trace = 14;
+        sayv("mfi: try %d: %s, %u Hz", i + 1, v->flag ? "locked" : "unlocked",
+             (unsigned)v->clock);
+        if (spi_setup_locked(v)) continue;
         chip_reset_locked();
+        sleep_ms_local(50);
         if (read_identity_locked() == 0) break;
-        say("mfi: no valid answer on try %d (ready pin %s, version %02x)",
-            tries,
-            (gpio_get(BANK2, kGpioDataIn) & kPinReady) ? "high" : "low",
-            g_version[0]);
+        say("mfi: try %d: no valid answer (ready pin %s)", i + 1,
+            (gpio_get(BANK2, kGpioDataIn) & kPinReady) ? "high" : "low");
     }
-    if (tries > 3) goto fail;
+    g_trace = 0;
+    if (i == kVariantCount) {
+        say("mfi: pins OE0 %08x IN2 %08x OE3 %08x OUT3 %08x",
+            (unsigned)gpio_get(BANK0, kGpioOe),
+            (unsigned)gpio_get(BANK2, kGpioDataIn),
+            (unsigned)gpio_get(BANK3, kGpioOe),
+            (unsigned)gpio_get(BANK3, kGpioDataOut));
+        goto fail;
+    }
     sayv("mfi: chip version 0x%02x, firmware 0x%02x, protocol %u.%u, "
          "device id %02x%02x%02x%02x", g_version[0], g_version[1],
          g_version[2], g_version[3], g_version[4], g_version[5], g_version[6],

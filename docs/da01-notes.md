@@ -154,6 +154,25 @@ Changes, not yet run on the unit:
 - Keys and pairing records go to `/fs/U0/openentune-carplay` when OpenEntune is
   not installed on p6. They are private: keep that folder off shared copies.
 
+## Fourth phone test (2026-12-31)
+
+First run with the SPI driver. No crash and no reboot: `cp-app` ended with
+status 3 and the unit stayed up. The pin directions matched and `/dev/spi0`
+accepted the setup, but all three tries failed. Tries 2 and 3 took 137 and
+138 ms, less than the 141 ms minimum for the reset plus a full read, so a
+transfer was refused early; the reported "version 00" was only the initial
+value. The error code was not logged, so the cause is unknown. Known from
+disassembling `spi-master` and `spi-dm816x.so`: the request format is right;
+flag 0x40000000 locks the device to one client, others get `EPERM`; the bus was
+still at its 125 kHz default, so stock had not configured it since boot.
+
+`--probe mfi` had tested nothing: it stopped because `/dev/random` is not up
+that early. It no longer needs it.
+
+Now `cp-app` logs result, errno and bytes of the first transfers, and tries
+four settings (locked/unlocked, 75/125 kHz). It accepts one only if the
+certificate length makes sense. Not yet run on the unit.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

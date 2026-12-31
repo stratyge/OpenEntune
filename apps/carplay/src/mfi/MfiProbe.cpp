@@ -29,7 +29,6 @@ int probe(const MfiProbeOptions &opts) {
     cpLog("mfi: mkdir(%s): %s", opts.outDir.c_str(), std::strerror(errno));
     return 1;
   }
-  if (cp_random_init() != 0) return 1;
 
   uint8_t id[8];
   if (mfi_identity(id) != 0) {
@@ -52,7 +51,10 @@ int probe(const MfiProbeOptions &opts) {
     uint8_t challenge[32], sig[128];
     unsigned sigLen = 0;
     const unsigned challengeLen = acp_major() >= 3 ? 32 : 20;
-    cp_random(challenge, challengeLen);
+    /* Only a test pattern: /dev/random is not up yet this early in boot. */
+    const long long now = ms_now();
+    for (unsigned i = 0; i < challengeLen; ++i)
+      challenge[i] = (uint8_t)((now >> (8 * (i % 4))) + 37 * i);
     if (acp_sign(challenge, challengeLen, sig, &sigLen) != 0) {
       cpLog("mfi: FAILED: chip did not sign");
       return 1;

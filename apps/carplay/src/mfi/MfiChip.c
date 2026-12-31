@@ -77,7 +77,10 @@ static const uint32_t kPinLineA = 1u << 18;  /* GPIO3 */
 static const uint32_t kPinLineB = 1u << 7;   /* GPIO0 */
 static const uint32_t kPinReady = 1u << 21;  /* GPIO2 */
 
-enum { kReadyTimeoutMs = 2000, kSignTimeoutMs = 10000, kMaxBody = 128 };
+/* Signing takes about 260 ms.  The chip sometimes falls silent instead and
+ * needs a reset; the iPhone closes the connection after about 10 s, so find out
+ * early enough to sign again. */
+enum { kReadyTimeoutMs = 1000, kSignTimeoutMs = 1500, kMaxBody = 128 };
 
 struct SpiInfo {
     uint32_t device;
@@ -513,7 +516,8 @@ static int sign_once_locked(const unsigned char *challenge, unsigned clen,
         unsigned char err = 0;
         say("mfi: signing ended status=0x%02x after %lld ms", status,
             ms_now() - t0);
-        if (read_retry_locked(kRegErrorCode, &err, 1, 1) == 0)
+        if ((gpio_get(BANK2, kGpioDataIn) & kPinReady) &&
+            read_retry_locked(kRegErrorCode, &err, 1, 1) == 0)
             say("mfi: error code 0x%02x", err);
         return -1;
     }

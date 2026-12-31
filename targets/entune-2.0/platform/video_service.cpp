@@ -126,8 +126,8 @@ static void lowerPriorityOnSingleCore() {
     param.sched_priority = kSingleCoreDecodePriority;
     rc = pthread_setschedparam(pthread_self(), SCHED_RR, &param);
     if (rc == 0) {
-      logf("video: single core, decoding at priority %d (was %d)",
-           param.sched_priority, was);
+      logf("video: single core, decoding at priority %d (was %d), thread t%d",
+           param.sched_priority, was, (int)pthread_self());
       return;
     }
   }

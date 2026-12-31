@@ -295,7 +295,32 @@ from the kernel's CPU-time clocks, without opening any stock process.
   about 0.1 s. Finished streams are now closed on a thread of their own, and
   "closed in N ms" is logged. The length of the wait was not measured before.
 
-None of these changes has run on the unit yet.
+phonetest10 had these changes except the last one (music around prompts).
+
+## Tenth phone test (2026-12-31): faster, still behind; where the CPU goes
+
+Two short runs of phonetest10, without USB selected as the stock source, so
+without sound (the output opened normally both times).
+
+- **About 10 frames/s once settled** (run 1), against 5 to 8 for most of the
+  ninth test. A frame costs about 31 ms to decode and 9 ms to convert.
+- **CPU use in one 10 s window, at 100 % load:** `openentuned` 39 % (37 % of it
+  the video thread), `cp-app` 11 %, `devb-umass` for the USB stick 6 %,
+  `navicore`, `kingdom`, `communication`, `io-usb` and `screen` 3 to 4 % each.
+  Decoding is the largest single user. libavc runs its NEON code.
+- **The logger was only part of the problem.** In run 2 it was done at about
+  126 s, and video still ran at about 6 frames/s in the 20 s after that.
+- **`pidin ar` took over a minute** (it listed a process started 60 s after it),
+  so even one at the start delayed the first picture.
+- **First plug-in of run 2 failed:** the Apple chip fell silent at the second
+  signature. The reset worked, but only after 12 s, when the iPhone had closed
+  the connection.
+
+Changed in phonetest12: signing gives up after 1.5 s instead of 10 and resets the
+chip; `openentuned` logs CPU use by process name and thread every 10 s; the
+launcher no longer runs `pidin` or `sloginfo`.
+
+phonetest11 and 12 have not run on the unit yet.
 
 ## Build fixes made along the way (not DA01-specific)
 

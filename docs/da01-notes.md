@@ -421,10 +421,31 @@ From the stock binaries (read only, nothing tried on the unit):
   Whether that also switches hardware is not known. No GPIO for a microphone found.
 - The service menu has a "Microphone Check" (Function Check/Setting).
 
-Open: does this van's microphone work with the stock system at all? Toyota tech
-tip T-TT-0375-15 covers microphone circuit faults on 13CY units (2015-2016 Sienna).
-T-TT-0516-18 (microphone wired through the telematics module) lists 2018-2019
-Siennas only. Test a stock Bluetooth call before changing more code.
+**The microphone works with the stock system** (stock Bluetooth call, 2026-12-31),
+so microphone and wiring are fine. Toyota's tech tips on the circuit do not apply.
+
+## How a stock call takes the audio (from the binaries, not seen on the unit yet)
+
+- `kingdom.exe` registers the phone as an audio unit. A call invokes its "talk"
+  feature (`PUG_invokeFeature`), and the audio manager then sends AVC-LAN messages
+  (sender 0x12, commands 0x42/0x43 and others; the phone app itself sends from
+  0x6d to 0x74). CarPlay does none of this.
+- Likely, not proven: the radio side passes the microphone to the SoC only while
+  the phone (or Siri or voice recognition) is the active unit.
+- **Never subscribe to AVC-LAN messages** (`AvcLan_DeliveryEntry` and the like).
+  The LAN server sends to every subscriber, and if one send fails it stores a
+  fault code and calls `_sys_Exit`. No way to unsubscribe was found, so a
+  subscriber that ends can take the server down. Its `/fs/U0/avclan_buffer_log.txt`
+  lists subscribers, not traffic.
+- The audio manager logs each message it sends as `PUG:<from><to><command>...`, level
+  0x4000000 or 0x8000, in log ring 15 (64 KB). All rings are in physical memory at
+  0x9fe20020, size 0x10a000. Recorded levels are at +0x58 and +0x5c; whether ring 15
+  is on in this unit is not known. The flash backup holds no such entries.
+- `tools/stock_log.c` maps that memory without write permission and saves the
+  changes to USB; `tools/stock_log_read.py` lists them. Tested on the host only.
+
+Next: record a stock call with it, then decide how CarPlay can ask for the same.
+Sending on the vehicle bus needs Ty's agreement first.
 
 ## Build fixes made along the way (not DA01-specific)
 

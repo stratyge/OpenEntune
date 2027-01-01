@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cross-build the curated target-side diagnostics and transfer tools.
 #
-# Output: $OPENENTUNE_BUILD/tools/{b64recv,b64send,touch_diag,screen_watch,entune-menu,entune-bootslot}
+# Output: $OPENENTUNE_BUILD/tools/{b64recv,b64send,stock_log,touch_diag,screen_watch,entune-menu,entune-bootslot}
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -38,6 +38,9 @@ $CC -O2 -Wall -Wextra -s $ARCHFLAGS -I"$ROOT/framework/include" \
 echo "==> building b64send"
 $CC -O2 -Wall -Wextra -s $ARCHFLAGS -I"$ROOT/framework/include" \
     "$ROOT/tools/b64send.c" -o "$OUT/b64send" -lz
+
+echo "==> building stock_log"
+$CC -O2 -Wall -Wextra -s $ARCHFLAGS "$ROOT/tools/stock_log.c" -o "$OUT/stock_log"
 
 echo "==> building touch_diag"
 $CC -O2 $ARCHFLAGS -include stddef.h \

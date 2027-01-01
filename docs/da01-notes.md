@@ -442,10 +442,36 @@ so microphone and wiring are fine. Toyota's tech tips on the circuit do not appl
   0x9fe20020, size 0x10a000. Recorded levels are at +0x58 and +0x5c; whether ring 15
   is on in this unit is not known. The flash backup holds no such entries.
 - `tools/stock_log.c` maps that memory without write permission and saves the
-  changes to USB; `tools/stock_log_read.py` lists them. Tested on the host only.
+  changes to USB; `tools/stock_log_read.py` lists them. Ran on the unit on 2027-01-01, see the next section.
 
-Next: record a stock call with it, then decide how CarPlay can ask for the same.
 Sending on the vehicle bus needs Ty's agreement first.
+
+## Stock log 1 (2027-01-01): two stock calls, CarPlay not running
+
+595 s, 759 passes, no reset. Times are seconds since `stock_log` started.
+
+- **The audio messages were not recorded.** The recorded levels are `0xffe7`,
+  constant throughout. `kingdom.exe` takes the level of each `PUG:` entry from a
+  table at `0xcf64bc` (12 bytes each: level, type, ...). Sent messages are type
+  0x10, level `0x4000000`, which that mask leaves out. Of the `PUG:` types only a
+  few use `0x8000`; the one seen near a call (`0000 0021`, 148.3 s) is not a sent
+  message. The phone app's own entries (`[HFAPL]`, level `0x20000`) are left out
+  too. So which message turns the microphone on is **still unknown**.
+- **Toyota voice recognition hears the microphone** (88 to 148 s): `Sound.exe`
+  captures through VoiceIn (16 kHz) and the words were understood. So sound
+  reaches the SoC outside calls as well, which fits the idea that the radio side
+  passes the microphone on only while a stock unit that needs it is active.
+- Call 1, 152 to 200 s, by voice: "call <contact>", two questions back, then
+  "Calling the Mobile number for ...". **Choosing a contact works this way.**
+  Call 2, 265 to 289 s, from a list on the phone screen (`HF_HST001_FRM`,
+  by its name the call history).
+- Right after each call screen appears, kingdom starts echo cancelling
+  (`ECNR`, messages 53249 and 53253; 53250 at the end). That is software inside
+  `Sound.exe`, not a switch for the input.
+
+To see the messages, level `0x4000000` would have to be on during a call: one
+word at +0x58 in the log header (RAM only, gone after power-off). That changes
+stock memory and makes every stock program log more, so ask Ty first.
 
 ## Video lag: where it comes from, and phonetest16
 

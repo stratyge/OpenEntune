@@ -395,6 +395,37 @@ Any `AA_MIC_*` setting turns this off. `cp-app` waits for a running NCM send
 before it clears the USB state at unplug (from upstream pull request 6). Tested
 on the host with pretend devices only, not on the unit yet.
 
+## Fifteenth phone test (2026-12-31): no microphone signal at the SoC
+
+One 78 s call on phonetest15 (run 6), call sound fine, music back afterwards, no
+reset in the 200 s logged. The driver reports the same with iPhone Bluetooth off.
+
+- Sound with echo cancelling: silent (peak 1). **Sound without: peak 0**, so the
+  input itself is all zeros and the echo canceller is not the cause.
+- ALSA card 0 dev 0 refused our parameters (why_failed 10), dev 1 does not exist:
+  neither was a real test of the input.
+- Going back to the first source gave no frames for 1.5 s; the restart fixed it.
+- The input is the right one: `Sound.exe` maps VoiceIn device 2 to
+  `mcasp_card PCM 2` (mcasp2, 48 kHz, externally clocked).
+
+From the stock binaries (read only, nothing tried on the unit):
+
+- Vehicle data item `0x80000007` (1 byte) is "microphone connected".
+  `bluetooth.exe` (`btpm_mpc_checkMicConnection`) and `diag.exe`
+  (`CDiagBehaviorDetectMicCnct`) read it with
+  `Vehicle_GetVehicleData(pno, 0x80000007, &b, 1)`; 1 = connected. At 0 `diag.exe`
+  stores fault `0x85012042`. `vehicle.exe` starts it at 3 (not known yet).
+  An existing `/fs/sd0/HF_MICON` makes `bluetooth.exe` assume it is connected.
+- The stock phone app starts the microphone only in its talk mode
+  (`proc_micstart`: "mic is not available"), entered through `PUG_invokeFeature`.
+  Whether that also switches hardware is not known. No GPIO for a microphone found.
+- The service menu has a "Microphone Check" (Function Check/Setting).
+
+Open: does this van's microphone work with the stock system at all? Toyota tech
+tip T-TT-0375-15 covers microphone circuit faults on 13CY units (2015-2016 Sienna).
+T-TT-0516-18 (microphone wired through the telematics module) lists 2018-2019
+Siennas only. Test a stock Bluetooth call before changing more code.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

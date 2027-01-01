@@ -2,9 +2,12 @@
 
 #include <sched.h>
 #include <sys/syspage.h>
+#include <time.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include "decode_budget.h"
 #include "platform_log.h"
 
 namespace openentune {
@@ -116,8 +119,51 @@ void VideoService::reset() { control(2, "client reset"); }
  *
  * 21 is the lowest the stock processes use.  A navigation thread works at it for
  * up to a minute after the start and at times later; at 9 no frame was decoded
- * meanwhile (phonetest16).  At the same priority the two take turns. */
+ * meanwhile (phonetest16).  At the same priority the two take turns, which left
+ * the video a quarter of the CPU (phonetest19).  So decode one step above it, as
+ * long as DecodeBudget allows. */
 static const int kSingleCoreDecodePriority = 21;
+static const int kAheadPriority = 22;
+static bool gSingleCore = false; /* video thread only */
+
+static uint64_t clockNs(clockid_t clock) {
+  struct timespec ts;
+  if (clock_gettime(clock, &ts) != 0) return 0;
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* Before each frame, on the video thread. */
+static void choosePriority() {
+  if (!gSingleCore) return;
+  static DecodeBudget budget;
+  static const bool profile = getenv("AA_PROFILE") != nullptr;
+  static bool isAhead = false;
+  static int frames = 0, aheadFrames = 0;
+
+  const uint64_t cpu = clockNs(CLOCK_THREAD_CPUTIME_ID);
+  /* Without the thread's CPU time there is no limit, so stay at 21. */
+  const bool ahead =
+      cpu != 0 && budget.mayGoAhead(clockNs(CLOCK_MONOTONIC), cpu);
+  if (ahead != isAhead) {
+    struct sched_param param;
+    memset(&param, 0, sizeof(param));
+    param.sched_priority = ahead ? kAheadPriority : kSingleCoreDecodePriority;
+    const int rc = pthread_setschedparam(pthread_self(), SCHED_RR, &param);
+    if (rc == 0) {
+      isAhead = ahead;
+    } else {
+      logf("video: could not change the decoding priority: %s", strerror(rc));
+      if (!isAhead) gSingleCore = false; /* stay at 21, do not ask again */
+    }
+  }
+  if (isAhead) ++aheadFrames;
+  if (++frames == 100) {
+    if (profile)
+      logf("video: %d of 100 frames decoded at priority %d", aheadFrames,
+           kAheadPriority);
+    frames = aheadFrames = 0;
+  }
+}
 
 static void lowerPriorityOnSingleCore() {
   if (_syspage_ptr->num_cpu >= 2) return;
@@ -129,6 +175,7 @@ static void lowerPriorityOnSingleCore() {
     param.sched_priority = kSingleCoreDecodePriority;
     rc = pthread_setschedparam(pthread_self(), SCHED_RR, &param);
     if (rc == 0) {
+      gSingleCore = true;
       logf("video: single core, decoding at priority %d (was %d), thread t%d",
            param.sched_priority, was, (int)pthread_self());
       return;
@@ -178,6 +225,7 @@ void VideoService::workerLoop() {
 }
 
 void VideoService::processFrame(Job &job, int waiting) {
+  choosePriority();
   ensureVideo();
   if (!job.data.empty()) {
     video_.feed(job.data.data(), job.data.size(), waiting);

@@ -692,9 +692,17 @@ plug-in both times. The driver found the smaller picture snappier.
   plug-in.
 - Run 1 had no pairing keys on the stick: cp-app made them in 9.3 s, the
   iPhone asked for Trust, and CarPlay followed. Run 2 reused them.
-- **How the runs ended is not in the logs.** Run 1 was last written at 198 s, and by
-  the unit's clock run 2 booted at most about 10 s later. That fits a reset as
-  well as switching off and on. Run 2 ended between about 220 and 236 s.
+- The driver switched the unit off at the end of the runs; no reboots.
+
+Changed in phonetest20, not run on the unit yet: always 640x384, and decoding at
+priority 22, one step above that thread and the other stock threads at 21
+(radio, xm, the stick's driver). `decode_budget.h` limits this: once the video
+thread has used more than half of the time, it goes back to 21 and takes turns as
+before. Simulated on the host with that thread always busy and the other stock
+threads at 35 to 45 %: 13 to 15 frames/s instead of 8 to 10, with at least 5 % of the
+CPU and waits of up to about 0.3 s for the threads at 21. Real numbers may differ.
+"frames decoded at priority 22" in the log says how often it was ahead. If the
+unit resets or stock sound stutters, go back to phonetest19.
 
 ## Build fixes made along the way (not DA01-specific)
 

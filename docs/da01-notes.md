@@ -510,12 +510,48 @@ reboots. The driver found the second "maybe" a little quicker.
 - **No picture for about 50 s after the start** and again for some 20 s later.
   A `navicore.exe` thread used 45 to 54 % meanwhile. The stock processes work at
   priority 21 and up (earlier `pidin` listing); we decoded at 9.
-- **Our log cost about 15 % of the CPU**: `devb-umass` used 10 to 17 % in most
-  busy stretches of every run that wrote to the stick often.
+- `devb-umass` used 10 to 17 % of the CPU in most busy stretches. We blamed our
+  log, written every 2 s. The seventeenth test did not confirm that.
 
 Changed in phonetest17, not run on the unit yet: decoding at priority 21, where it
 takes turns with that thread and stays below nearly everything else; the log is
 written every 20 s instead of 2; 15 frames/s; "airplay: modes:".
+
+## Seventeenth phone test (2026-12-31): the authentication chip needs recovery
+
+One run of phonetest17. No reboots, and the picture came up at once. CarPlay started
+only at the third plug-in, then in about 5 s. The driver found the video "a little
+better, still a bit of a lag".
+
+- **First plug-in**: the chip went silent in the middle of the certificate (page
+  0x33). cp-app gave up, and openentuned left the iPhone alone until the unplug.
+- **Second plug-in**: two signatures did not fit the certificate, then the chip was
+  silent. The iPhone closed the connection, and cp-app sat idle for 20 s until
+  the unplug.
+- **Video**: 5.6 to 12.5 frames/s in normal use (6 to 9.5 before), 4.2 during the
+  call; decoding takes 30 to 48 ms of CPU per frame, 67 to 108 ms of time.
+- **`devb-umass` still used 3 to 18 %** with a log write every 20 s. So how
+  often we write is not the main cause; what is, is not known.
+- **Call from the steering wheel**: stock Bluetooth again. For about 17 s the
+  iPhone moved the call to CarPlay, and the microphone was silent there too.
+- **Music after that call plays over Bluetooth** until the driver picks CarPlay in
+  the iPhone's Control Center (seen by the driver). The iPhone reports itself
+  as owner of the sound all the time.
+
+Changed in phonetest18, tested against a simulated chip (`test_mfi_chip.c`) but
+not on the unit:
+
+- The chip is reset after a silent certificate page (reading goes on there) and
+  after a signature that does not fit, for up to 6 tries or about 5 s.
+- A signature that never fits is no longer sent.
+- Without a signature for AirPlay, cp-app ends at once. openentuned starts it again
+  after 2, 4 and 8 s and gives up after the fourth failure.
+- "log to stick:" shows the CPU time of the stick's driver during our writes
+  and between them.
+
+To try without new code: connect the iPhone in the stock Bluetooth setup as phone
+only, not as audio player (the two have separate icons, 2016 Sienna manual
+OM08009U page 54). Then the music should have no Bluetooth output to go to.
 
 ## Build fixes made along the way (not DA01-specific)
 

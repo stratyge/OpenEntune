@@ -80,11 +80,18 @@ g++ -O2 -std=c++17 $INC -o "$OUT/test_media" "$TESTS/test_media.cpp" \
     "$SRC/media/video/H264.cpp" "$SRC/media/mic/MicSender.cpp" "$SRC/util/Log.cpp" \
     "$OUT/Compat.o" "$OUT/Crypto.o" "$OUT/NetPosix.o" "$OUT/AudioFormat.o" $COMMON
 
+# The chip driver includes QNX headers; the test brings the few names it needs.
+mkdir -p "$OUT/qnx-stub/sys"
+: > "$OUT/qnx-stub/sys/iomsg.h"
+: > "$OUT/qnx-stub/sys/neutrino.h"
+gcc -O2 -w -I"$OUT/qnx-stub" $INC -o "$OUT/test_mfi_chip" "$TESTS/test_mfi_chip.c" -lpthread
+
 echo "==> running non-network tests"
 "$OUT/test_bplist"
 "$OUT/test_crypto"
 "$OUT/test_media"
 "$OUT/test_protocol"
+"$OUT/test_mfi_chip"
 
 # Host lwIP for the NCM end-to-end test.
 echo "==> building host lwIP for NCM test"

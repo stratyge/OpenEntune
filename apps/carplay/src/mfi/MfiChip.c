@@ -80,7 +80,7 @@ static const uint32_t kPinReady = 1u << 21;  /* GPIO2 */
 /* Signing takes about 260 ms.  The chip sometimes falls silent instead and
  * needs a reset; the iPhone closes the connection after about 10 s, so find out
  * early enough to sign again. */
-enum { kReadyTimeoutMs = 1000, kSignTimeoutMs = 1500, kMaxBody = 128 };
+enum { kReadyTimeoutMs = 1000, kSignTimeoutMs = 1500, kSignBudgetMs = 5000, kMaxBody = 128 };
 
 struct SpiInfo {
     uint32_t device;
@@ -437,7 +437,7 @@ int acp_major(void) {
 
 static int read_cert_locked(void) {
     unsigned char lb[2];
-    unsigned total, got = 0, h = 2166136261u, i;
+    unsigned total, got = 0, h = 2166136261u, i, resets = 0;
     if (g_certn) return 0;
     if (read_retry_locked(kRegCertLen, lb, sizeof(lb), 5)) {
         say("mfi: certificate length read failed");
@@ -452,9 +452,14 @@ static int read_cert_locked(void) {
         size_t chunk = total - got;
         uint8_t reg = (uint8_t)(kRegCertData + got / 128);
         if (chunk > 128) chunk = 128;
-        if (read_retry_locked(reg, g_cert + got, chunk, 5)) {
+        if (read_retry_locked(reg, g_cert + got, chunk, 2)) {
             say("mfi: certificate page 0x%02x failed at %u", reg, got);
-            return -1;
+            if (++resets > 2) return -1;
+            /* Seen on the unit: silent in the middle of the certificate. */
+            say("mfi: resetting the chip and reading on");
+            chip_reset_locked();
+            sleep_ms_local(50);
+            continue;
         }
         got += (unsigned)chunk;
     }
@@ -542,10 +547,11 @@ int acp_sign(const unsigned char *challenge, unsigned clen,
     pthread_mutex_lock(&g_m);
     if (open_locked()) goto out;
     if (!g_certn && read_cert_locked()) goto out;
-    for (tries = 1; tries <= 3; ++tries) {
+    for (tries = 1;; ++tries) {
+        const int last = tries >= 6 || ms_now() - t0 > kSignBudgetMs;
         if (sign_once_locked(challenge, clen, sig, slen, &reads)) {
             r = -1;
-            if (tries == 3) {
+            if (last) {
                 g_failed = 1;
                 break;
             }
@@ -566,10 +572,19 @@ int acp_sign(const unsigned char *challenge, unsigned clen,
                 "verification disabled");
             break;
         }
-        say("mfi: signature %u does not fit the certificate: signing again",
-            tries);
+        if (last) {
+            /* The iPhone would refuse it: better to start over. */
+            say("mfi: signature %u does not fit the certificate", tries);
+            r = -1;
+            g_failed = 1;
+            break;
+        }
+        say("mfi: signature %u does not fit the certificate: resetting the "
+            "chip and signing again", tries);
         memcpy(prev, sig, *slen);
         prevn = *slen;
+        chip_reset_locked();
+        sleep_ms_local(50);
     }
     if (!r)
         sayv("mfi: signed %u bytes in %lld ms, %u status reads, %s", clen,

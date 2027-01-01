@@ -982,11 +982,12 @@ class AppHost {
               needRestart_ = false;
               logf("app: cp-app crashed (signal %d): leaving iPhone alone until unplug",
                    WTERMSIG(status));
-            } else if (WEXITSTATUS(status) == 3) {
+            } else if (WEXITSTATUS(status) == 3 && cpFailures_ >= 4) {
               cpBlocked_ = true;
               cpDead_ = true;
               needRestart_ = false;
-              logf("app: cp-app could not use the MFi chip: leaving iPhone alone until unplug");
+              logf("app: cp-app could not use the MFi chip %d times: leaving iPhone alone until unplug",
+                   cpFailures_);
             } else if (cpFailures_ >= 6) {
               cpBlocked_ = true;
               needRestart_ = false;
@@ -1226,7 +1227,7 @@ class AppHost {
   ChildKind restartKind_ = ChildNone;
   int cpFailures_ = 0;
   bool cpBlocked_ = false;
-  bool cpDead_ = false; /* crash or no MFi chip: not even a manual retry */
+  bool cpDead_ = false; /* crash or MFi chip failing: not even a manual retry */
   bool appleAbsent_ = false;
   bool expectAccessory_ = false;
   std::string activeKey_;

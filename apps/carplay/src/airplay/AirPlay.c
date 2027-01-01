@@ -778,6 +778,10 @@ static void auth_setup(const struct airplay_request *q,
     }
     if (acp_sign(digest, dn, sig, &sl)) {
         a->status = 500;
+        /* The iPhone closes the connection and does not come back by itself:
+         * end this run, so that openentuned starts another. */
+        say("airplay: auth-setup: no signature, starting over");
+        cp_request_stop();
         return;
     }
     aes128_ctr(key, iv, sig, sl, enc);

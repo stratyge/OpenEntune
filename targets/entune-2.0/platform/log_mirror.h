@@ -9,8 +9,9 @@
  * and a new one is begun after 32 KB: a reset during a write can damage only
  * the last part.
  *
- * Every write costs much CPU on the DA01: with one every 2 s the USB stick's
- * driver used about 15 % of the core, which video needs.
+ * The USB stick's driver uses 10 to 18 % of the core on the DA01, with a write
+ * every 2 s as with one every 20 s.  "log to stick:" shows how much of that
+ * falls into our writes and how much in between.
  */
 
 #include <fcntl.h>
@@ -19,9 +20,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/neutrino.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <string>
+
+#include "platform_log.h"
 
 class LogMirror {
  public:
@@ -58,6 +63,9 @@ class LogMirror {
     const int out =
         open((dir_ + name).c_str(), O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (out < 0) return false;
+    struct _server_info info;
+    if (driver_ <= 0 && ConnectServerInfo(0, out, &info) != -1)
+      driver_ = info.pid;
     const ssize_t put = write(out, buf, (size_t)n);
     fsync(out);
     close(out);
@@ -82,14 +90,41 @@ class LogMirror {
     }
     LogMirror *mirror = static_cast<LogMirror *>(arg);
     for (;;) {
+      const uint64_t cpu0 = mirror->driverCpu(), t0 = now();
+      const off_t at = mirror->offset_;
       while (mirror->step()) {
       }
+      const uint64_t cpu1 = mirror->driverCpu(), t1 = now();
+      if (cpu0 != 0 && mirror->cpu_ != 0)
+        logf("log to stick: %d bytes in %d ms, driver pid %d used %d ms; "
+             "in the %d ms before %d ms",
+             (int)(mirror->offset_ - at), ms(t1 - t0), mirror->driver_,
+             ms(cpu1 - cpu0), ms(t0 - mirror->time_), ms(cpu0 - mirror->cpu_));
+      mirror->cpu_ = cpu1;
+      mirror->time_ = t1;
       sleep(kSeconds);
     }
     return nullptr;
   }
 
+  static uint64_t now() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+  }
+  static int ms(uint64_t ns) { return (int)(ns / 1000000); }
+  /* CPU time of the process that serves the stick; 0 if not known. */
+  uint64_t driverCpu() const {
+    if (driver_ <= 0) return 0;
+    const int id = ClockId(driver_, 0);
+    uint64_t ns = 0;
+    return id != -1 && ClockTime(id, nullptr, &ns) != -1 ? ns : 0;
+  }
+
   static const unsigned kSeconds = 20;
+  int driver_ = 0;
+  uint64_t cpu_ = 0;
+  uint64_t time_ = 0;
   std::string source_;
   std::string dir_;
   off_t offset_ = 0;

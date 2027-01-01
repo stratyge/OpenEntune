@@ -1179,21 +1179,41 @@ static void teardown(struct session *s, const struct bp *d) {
     }
 }
 
+/* Who has the screen (resource 1) and the sound (2), and who speaks, calls or
+ * guides (application states 1 to 3).  Entities: 1 the iPhone, 2 the car. */
+static void log_modes(const struct bp *params) {
+    static const char *const keys[2][2] = {{"resources", "resourceID"},
+                                           {"appStates", "appStateID"}};
+    static char last[256]; /* commands are handled on one thread */
+    char line[256];
+    unsigned n = 0, k, i;
+    line[0] = 0;
+    for (k = 0; k < 2; ++k) {
+        const struct bp *l = bp_get(params, keys[k][0]);
+        if (!l || l->type != BP_ARRAY) continue;
+        for (i = 0; i < l->n && n < sizeof(line) - 64; ++i) {
+            const struct bp *e = l->items[i];
+            n += (unsigned)snprintf(line + n, sizeof(line) - n,
+                                    " %s %lld: entity %lld",
+                                    k ? "state" : "resource",
+                                    bp_num_or(e, keys[k][1], -1),
+                                    bp_num_or(e, "entity", -1));
+            if (k && bp_get(e, "speechMode"))
+                n += (unsigned)snprintf(line + n, sizeof(line) - n, " speech %lld",
+                                        bp_num_or(e, "speechMode", -1));
+        }
+    }
+    if (!strcmp(line, last)) return;
+    strcpy(last, line);
+    sayv("airplay: modes:%s", line);
+}
+
 static void handle_command(const struct bp *body) {
     const char *type = bp_text(body, "type");
     const struct bp *params = bp_get(body, "params");
     if (!type) return;
     if (!strcmp(type, "modesChanged") && params) {
-        const struct bp *states = bp_get(params, "appStates");
-        unsigned i;
-        if (states && states->type == BP_ARRAY)
-            for (i = 0; i < states->n; ++i) {
-                if (bp_num_or(states->items[i], "appStateID", -1) == 1) {
-                    const long long mode =
-                        bp_num_or(states->items[i], "speechMode", -1);
-                    sayv("airplay: voice mode %lld", mode);
-                }
-            }
+        log_modes(params);
     } else if (!strcmp(type, "requestViewArea") && params) {
         struct bp *p = bp_dict();
         bp_set(p, "uuid", bp_str(MAIN_UUID));

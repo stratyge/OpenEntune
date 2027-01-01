@@ -2,12 +2,15 @@
 
 /*
  * Test builds: saves the log to the USB stick as it grows, so that a reset of
- * the unit loses 2 s of it.  OPENENTUNE_LOG_MIRROR names the folder.
+ * the unit loses at most kSeconds of it.  OPENENTUNE_LOG_MIRROR names the folder.
  *
  * Only new bytes are written.  Copying the whole log every 10 s took longer
  * the longer the run was.  Each part is closed and flushed after every write,
  * and a new one is begun after 32 KB: a reset during a write can damage only
  * the last part.
+ *
+ * Every write costs much CPU on the DA01: with one every 2 s the USB stick's
+ * driver used about 15 % of the core, which video needs.
  */
 
 #include <fcntl.h>
@@ -70,22 +73,23 @@ class LogMirror {
 
  private:
   static void *run(void *arg) {
-    /* Below the stock processes, just above video decoding (9). */
+    /* The lowest priority of the stock processes, as video decoding. */
     struct sched_param param;
     int policy = 0;
     if (pthread_getschedparam(pthread_self(), &policy, &param) == 0) {
-      param.sched_priority = 10;
+      param.sched_priority = 21;
       pthread_setschedparam(pthread_self(), SCHED_RR, &param);
     }
     LogMirror *mirror = static_cast<LogMirror *>(arg);
     for (;;) {
       while (mirror->step()) {
       }
-      sleep(2);
+      sleep(kSeconds);
     }
     return nullptr;
   }
 
+  static const unsigned kSeconds = 20;
   std::string source_;
   std::string dir_;
   off_t offset_ = 0;

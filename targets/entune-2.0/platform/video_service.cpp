@@ -112,9 +112,12 @@ void VideoService::reset() { control(2, "client reset"); }
 
 /* On a single core, decoding must not take CPU time from the stock processes:
  * if they fall behind, the unit resets itself.  The stock USB hook starts us at
- * priority 150, far above the stock UI (io-media decodes video at 11 to 21), so
- * set an absolute priority just below the QNX default of 10. */
-static const int kSingleCoreDecodePriority = 9;
+ * priority 150, far above the stock UI, so set an absolute priority.
+ *
+ * 21 is the lowest the stock processes use.  A navigation thread works at it for
+ * up to a minute after the start and at times later; at 9 no frame was decoded
+ * meanwhile (phonetest16).  At the same priority the two take turns. */
+static const int kSingleCoreDecodePriority = 21;
 
 static void lowerPriorityOnSingleCore() {
   if (_syspage_ptr->num_cpu >= 2) return;

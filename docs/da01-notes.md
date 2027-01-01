@@ -487,6 +487,36 @@ Looked at and not done:
 - **Avoiding libavc's copy of each finished frame** (`u4_share_disp_buf`): the
   first try on the host failed with decoder errors; not pursued yet.
 
+## Sixteenth phone test (2026-12-31): a call over stock Bluetooth has a microphone
+
+Two runs of phonetest16, 30 frames/s asked in the first and 15 in the second. No
+reboots. The driver found the second "maybe" a little quicker.
+
+- **A call started with the steering wheel's phone button has a working
+  microphone.** It did not go through CarPlay: the iPhone closed its media
+  stream and opened no call stream, and the stock `Sound.exe` rose to 20 % of the
+  CPU. So it was a stock hands-free call while CarPlay stayed on screen. Calls
+  that CarPlay carries itself still have a silent microphone.
+- This works because the iPhone keeps the car's Bluetooth connected. It sends
+  `disableBluetooth`, which we ignore, and we report a made-up Bluetooth address.
+  Reporting the real one might end this, so leave it.
+- **Music did not come back after that call.** The iPhone opened no new media
+  stream in the 54 s until the log ended. `BluetoothStack.exe` used 6 to 7 % all that
+  time, so the music probably went to the stock Bluetooth audio, which is not
+  heard with the stock source on USB. Not proven; phonetest17 logs who holds the
+  sound ("airplay: modes:").
+- **Both rates ran at 6 to 9.5 frames/s** in normal use, at most 3 frames waiting. The
+  iPhone's stream header allows no reordering, so libavc held back one frame.
+- **No picture for about 50 s after the start** and again for some 20 s later.
+  A `navicore.exe` thread used 45 to 54 % meanwhile. The stock processes work at
+  priority 21 and up (earlier `pidin` listing); we decoded at 9.
+- **Our log cost about 15 % of the CPU**: `devb-umass` used 10 to 17 % in most
+  busy stretches of every run that wrote to the stick often.
+
+Changed in phonetest17, not run on the unit yet: decoding at priority 21, where it
+takes turns with that thread and stays below nearly everything else; the log is
+written every 20 s instead of 2; 15 frames/s; "airplay: modes:".
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

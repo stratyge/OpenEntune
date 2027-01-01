@@ -469,9 +469,27 @@ Sending on the vehicle bus needs Ty's agreement first.
   (`ECNR`, messages 53249 and 53253; 53250 at the end). That is software inside
   `Sound.exe`, not a switch for the input.
 
-To see the messages, level `0x4000000` would have to be on during a call: one
-word at +0x58 in the log header (RAM only, gone after power-off). That changes
-stock memory and makes every stock program log more, so ask Ty first.
+### Stock log 2: with the audio messages (Ty agreed; not run on the unit yet)
+
+`stock_log <folder> 480 4000000` sets that bit in the word at +0x58 of the log
+header from second 30 to 460. From `libacua.so`:
+
+- `ANA_RetailMsg` reads the words at +0x58 and +0x5c on every call and records a
+  message if either has its level. Level `0x4000000` goes to ring 15 (64 KB, at
+  0xba108 to 0xca108 from `LOG_PHYS`), as `0x8000` does.
+- Do not use `ANA_SetDriverecoderOnOff` for this: it also stores the value in
+  flash. At start `ANA_InitializeErrLogFlag` writes +0x58 again on every path,
+  but leaves +0x5c alone on one of them, so +0x58 is the one to change.
+- The byte at +0x37 must be 0 (it is here), or full rings are saved and messages
+  printed. `stock_log` changes nothing unless all three have the values seen in
+  stock log 1, and puts the word back at the end, on a signal, on a crash, when
+  the stick fails or when it is too slow.
+- Level `0x20000` (`[HFAPL]`) stays off: it has the phone book in it.
+
+Ring 15 is now read every 0.1 s at priority 22, with writing in a thread of its
+own; stock log 1 had gaps of up to 18 s. Host test with a stand-in for the stock
+programs: nothing lost at 1,000 messages/s, word restored in every case. A few
+entries that wrap around the end of the ring are not listed by the reader.
 
 ## Video lag: where it comes from, and phonetest16
 

@@ -26,6 +26,18 @@ def passes(data):
         yield cur, out
 
 
+def spans(blocks):
+    """Changed blocks as pieces of memory, with room for the text around them."""
+    out = []
+    for off, _ in sorted(blocks):
+        lo, hi = max(0, off - 1024), min(LOG_LEN, off + BLOCK + 1024)
+        if out and lo <= out[-1][1]:
+            out[-1][1] = hi
+        else:
+            out.append([lo, hi])
+    return out
+
+
 def main():
     want = re.compile((sys.argv[2] if len(sys.argv) > 2 else ".").encode())
     mem = bytearray(LOG_LEN)
@@ -37,12 +49,13 @@ def main():
         if first:
             a, b = struct.unpack_from("<II", mem, 0x20 + 0x58)
             print("levels %#x %#x" % (a, b))
-        for m in TEXT.finditer(mem):
-            a, b = m.span()
-            if (first or old[a:b] != m.group()) and want.search(m.group()):
-                text = m.group().decode("latin1").strip()
-                tag = "before" if first else "%7.1f" % (ms / 1000)
-                print("%s %06x %s" % (tag, a, " ".join(text.split())))
+        for lo, hi in spans(blocks):
+            for m in TEXT.finditer(mem, lo, hi):
+                a, b = m.span()
+                if (first or old[a:b] != m.group()) and want.search(m.group()):
+                    text = m.group().decode("latin1").strip()
+                    tag = "before" if first else "%7.1f" % (ms / 1000)
+                    print("%s %06x %s" % (tag, a, " ".join(text.split())))
         first = False
 
 

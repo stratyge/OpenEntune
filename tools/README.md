@@ -13,7 +13,7 @@ here; only the transfer tools and maintained diagnostics/test tools are kept.
 | `entune_encode.py` | Host | Encode/decode Entune `.ti` files (bitwise NOT). |
 | `touch_diag.c` | Target | Panel touch/button diagnostic with touch takeover/restore. |
 | `screen_watch.c` | Target | Sample the panel display and print CRC/timestamp changes for focus-latency tests. |
-| `stock_log.c` | Target | Record the stock system's own log from memory to USB (read only). |
+| `stock_log.c` | Target | Record the stock system's own log from memory to USB. Read only, unless told to switch on level 4000000 for a while. |
 | `stock_log_read.py` | Host | List the text entries of a `stock_log` recording. |
 | `entune-menu.c` | Target | Stock-unit fullscreen USB menu for backup, run-from-USB, live System Info, boot-slot manager, and USB-only uninstall. |
 | `../targets/entune-2.0/payload/backup.sh` | Target | Backup script used by `entune-menu` (adapted from `tools/start.sh`). |

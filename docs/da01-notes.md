@@ -469,7 +469,7 @@ Sending on the vehicle bus needs Ty's agreement first.
   (`ECNR`, messages 53249 and 53253; 53250 at the end). That is software inside
   `Sound.exe`, not a switch for the input.
 
-### Stock log 2: with the audio messages (Ty agreed; not run on the unit yet)
+### Stock log 2: with the audio messages (2027-01-01)
 
 `stock_log <folder> 480 4000000` sets that bit in the word at +0x58 of the log
 header from second 30 to 460. From `libacua.so`:
@@ -490,6 +490,36 @@ Ring 15 is now read every 0.1 s at priority 22, with writing in a thread of its
 own; stock log 1 had gaps of up to 18 s. Host test with a stand-in for the stock
 programs: nothing lost at 1,000 messages/s, word restored in every case. A few
 entries that wrap around the end of the ring are not listed by the reader.
+
+Result (480 s, no reset, level on at 30 s and off at 460 s, CarPlay not running).
+Messages are `<from><to><command><data>`; what the unit numbers and commands mean
+is inferred from when they appear, not documented. Kinds seen from 30 to 120 s are
+left out. Replies to us are marked <.
+
+| When | Messages |
+|---|---|
+| Voice button, 129.3 s | `50 12 53 0200`, `50 12 52 0A00`, `12 01 45 DB00`, `12 01 60 50050000`, **`85 A4 C6 037F40030100`** |
+| then, by 130.9 s | < `A4 01 DB 8540037F0301000000`, < `A4 85 D8`, `85 A4 C8`; `Sound.exe` starts capturing by 132.9 s |
+| Voice ends, 146.6 s | **`85 A4 C7`**, < `A4 01 DB 00...`, < `A4 85 D9`, `85 A4 C9` |
+| Both calls start | `C7 12 53 0100`, `6D 12 52 0900`, **`12 01 45 6D00`**, `12 01 60 50050000`, **`12 74 8E 6D00nn`**, < `74 12 8F 6D00nn` |
+| Both calls end | `6D 12 53 0900`, `C7 12 52 0100`, `12 01 45 DB00`, `12 01 60 50050000`, `12 74 8E DB00nn`, < `74 12 8F DB00nn` |
+
+- A call makes the phone (`6D`) the active source in place of the music (`DB`),
+  at the amplifier (`74`) too. `nn` counts up.
+- Voice recognition leaves the source alone and has unit `85` ask `A4` for
+  something (`C6`) that is confirmed (`D8`) before the capture, and given back
+  (`C7`) at the end. The `50 12` messages go with the screen, not the sound:
+  they also come with the call screen.
+- Voice recognition uses `VoiceIn_GetDevID(1)` and the no-effect filter in
+  `Sound.exe`. That is the path on which CarPlay got pure silence in phonetest15,
+  so the difference lies outside `Sound.exe`.
+- **Best candidate for the microphone: `C6`/`C8` to `A4`, ended by `C7`/`C9`.**
+  It keeps the music source. Not proven: only messages of the audio manager are in
+  the log, other programs may do something too, and it has not been tried.
+
+Nothing has been sent on the bus. A test that does so needs Ty's agreement, and
+first a check of how `AvcLan_Transmission` fails, and of what kingdom does with a
+`D8` it did not ask for.
 
 ## Video lag: where it comes from, and phonetest16
 

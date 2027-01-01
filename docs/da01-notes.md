@@ -365,6 +365,36 @@ stick every 2 s (`log_mirror.h`), only the new bytes, in parts of 32 KB. The
 launcher used to copy the whole file each time. That may also lower the 15 % of
 the CPU used by the stick's driver; whether our copying caused it is not known.
 
+## Fourteenth phone test (2026-12-31): calls audible, microphone silent
+
+Two calls of 28 and 34 s on phonetest14, both with Spotify playing beforehand,
+iPhone Bluetooth on. No reset in the 4 minutes logged.
+
+- **Call sound works** (driver's report) now that it is played as 44.1 kHz stereo.
+- **Music came back** after each call.
+- **The microphone is digital silence:** 1369 and 851 frames at 50/s, first frame
+  at once, level peak 1, mean 0 (of 32768).
+- The recording path matches stock: `libVBTAudioStream.so` also uses
+  `VoiceIn_GetDevID(1)` and 20 buffers. `ECNR_Enable` mode 1 (voice recognition)
+  goes to VoiceIn (pno 0x7ea); modes 0 and 2 (hands-free) go to the
+  VoiceTransfer service (0x7a1), which is the Bluetooth call path.
+- `ECNR_SetMicOutMute` is not the cause: Sound.exe starts hands-free mode muted
+  and the stock phone app unmutes it, but the call is refused in mode 1 and
+  enabling mode 1 does not mute.
+- Open: whether the echo canceller's output is silent or the microphone never
+  reaches the SoC (the amplifier or DSP may pass it only in a stock talk or voice
+  recognition mode).
+- **Frame rate** still 8 to 12 fps at most. While the projected picture is mostly
+  still, one thread of `navicore.exe` takes up to 60 % of the CPU.
+
+Changed in phonetest15: when the microphone delivers 4 s of silence (peak 32 or
+less), `openentuned` tries Sound without echo cancelling, then ALSA card 0 dev 0
+and dev 1, 3 s each, logs the level of each, and stays with the first that has
+sound (also for the next call). If all are silent it goes back to the first.
+Any `AA_MIC_*` setting turns this off. `cp-app` waits for a running NCM send
+before it clears the USB state at unplug (from upstream pull request 6). Tested
+on the host with pretend devices only, not on the unit yet.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

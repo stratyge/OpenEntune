@@ -16,6 +16,7 @@
 #include <mutex>
 #include <thread>
 #include <atomic>
+#include <vector>
 
 #include "acua_input.h"
 #include "platform_log.h"
@@ -36,7 +37,7 @@ class SoundVoiceIn {
   SoundVoiceIn(const SoundVoiceIn &) = delete;
   SoundVoiceIn &operator=(const SoundVoiceIn &) = delete;
 
-  bool startCapture(FrameCallback callback);
+  bool startCapture(FrameCallback callback, bool ecnr = true);
   void stopCapture();
   void shutdown();
 
@@ -74,6 +75,7 @@ class SoundVoiceIn {
   typedef int (*fn_ecnr_isen)(unsigned *, unsigned *);
   typedef int (*fn_ecnr_enable)(int, int);
   typedef int (*fn_ecnr_disable)(void);
+  typedef int (*fn_ecnr_get)(void *);
 
   bool ensureBootstrapped();
   void workerLoop();
@@ -98,6 +100,8 @@ class SoundVoiceIn {
   fn_ecnr_isen ecnrIsEnabled_ = nullptr;
   fn_ecnr_enable ecnrEnable_ = nullptr;
   fn_ecnr_disable ecnrDisable_ = nullptr;
+  fn_ecnr_get ecnrGetMute_ = nullptr;
+  fn_ecnr_get ecnrGetGain_ = nullptr;
 
   std::mutex mu_;
   std::condition_variable cv_;
@@ -114,6 +118,7 @@ class SoundVoiceIn {
   bool capturingWorker_ = false;
   bool captureActive_ = false;
   FrameCallback frameCb_;
+  bool wantEcnr_ = true; /* set before startPending_, under mu_ */
 
   /* Worker-thread-only state. */
   uint8_t *buffers_[kBufCount] = {};
@@ -166,6 +171,10 @@ bool SoundVoiceIn::ensureBootstrapped() {
       dlsym(handle_, "ECNR_Enable"));
   ecnrDisable_ = reinterpret_cast<fn_ecnr_disable>(
       dlsym(handle_, "ECNR_Disable"));
+  ecnrGetMute_ = reinterpret_cast<fn_ecnr_get>(
+      dlsym(handle_, "ECNR_GetMicOutMute"));
+  ecnrGetGain_ = reinterpret_cast<fn_ecnr_get>(
+      dlsym(handle_, "ECNR_GetMicOutGain"));
 
   if (!setup_ || !getpno_ || !setinfo_ || !regnode_ || !rcv_ || !getDev_ ||
       !add_ || !vinStart_ || !vinStop_) {
@@ -198,7 +207,7 @@ bool SoundVoiceIn::ensureBootstrapped() {
   return true;
 }
 
-bool SoundVoiceIn::startCapture(FrameCallback callback) {
+bool SoundVoiceIn::startCapture(FrameCallback callback, bool ecnr) {
   std::unique_lock<std::mutex> lock(mu_);
   if (quitting_) {
     return false;
@@ -220,6 +229,7 @@ bool SoundVoiceIn::startCapture(FrameCallback callback) {
     return false;
   }
   frameCb_ = std::move(callback);
+  wantEcnr_ = ecnr;
   startPending_ = true;
   startDone_ = false;
   startOk_ = false;
@@ -382,6 +392,9 @@ void SoundVoiceIn::drainRx() {
 
 void SoundVoiceIn::enableEcnrIfNeeded() {
   ecnrEnabledByUs_ = false;
+  if (!wantEcnr_) {
+    return;
+  }
   const char *env = getenv("AA_MIC_ECNR");
   if (env != nullptr && *env != '\0' && strcmp(env, "0") == 0) {
     logi("microphone: Sound ECNR disabled by AA_MIC_ECNR=0");
@@ -417,6 +430,13 @@ void SoundVoiceIn::enableEcnrIfNeeded() {
     if (ecnrIsEnabled_(&mode, &param) == 0 && mode <= 2 && param <= 2) {
       ecnrEnabledByUs_ = true;
       vlogf("microphone: Sound ECNR active (mode=%u param=%u)", mode, param);
+      /* Both only copy Sound.exe's shared memory (1 and 2 bytes). */
+      uint8_t mute[4] = {0xff, 0, 0, 0};
+      int16_t gain[2] = {0, 0};
+      if (ecnrGetMute_ && ecnrGetGain_ && ecnrGetMute_(mute) == 0 &&
+          ecnrGetGain_(gain) == 0) {
+        vlogf("microphone: Sound call-mode mute=%u gain=%d", mute[0], gain[0]);
+      }
       return;
     }
   }
@@ -510,10 +530,7 @@ bool SoundVoiceIn::doStartCapture() {
   logi("microphone: Sound VoiceIn capture started (list=%u dev=%u, "
        "16 kHz mono s16, %dx%zu B, ECNR %s)",
        (unsigned)listId_, devId_, kBufCount, kBufBytes,
-       ecnrEnabledByUs_ ? "on" : (getenv("AA_MIC_ECNR") != nullptr &&
-                                  strcmp(getenv("AA_MIC_ECNR"), "0") == 0
-                                      ? "off"
-                                      : "not-active"));
+       ecnrEnabledByUs_ ? "on" : "off");
   return true;
 }
 
@@ -591,6 +608,9 @@ namespace openentune {
  *   AA_MIC_FILE=<path>   stream raw 16 kHz mono S16LE PCM from a file
  *   AA_MIC_FILE_LOOP=1   loop the file instead of silence after EOF
  *   AA_MIC_DEVICE=...    ALSA device: "preferred" or "card,dev"
+ *
+ * With none of these set, a source that delivers only silence is replaced by
+ * the next one of kSources (see watchLoop); the log has the level of each.
  */
 class MicCapture {
  public:
@@ -612,6 +632,11 @@ class MicCapture {
     fileFd_ = -1;
     pcm_ = nullptr;
     pcmFd_ = -1;
+
+    if (!envSet("AA_MIC_FILE") && !envSet("AA_MIC_RAW") &&
+        !envSet("AA_MIC_ECNR") && !envSet("AA_MIC_DEVICE")) {
+      return startWatched(status);
+    }
 
     const char *filePath = getenv("AA_MIC_FILE");
     if ((filePath == nullptr || *filePath == '\0') &&
@@ -639,7 +664,10 @@ class MicCapture {
       vlogf("microphone: capture source file '%s'%s", filePath,
            loopFile_ ? " (loop)" : "");
     } else {
-      if (!openAlsa()) {
+      card_ = 0;
+      dev_ = 0;
+      usePreferred_ = false;
+      if (!parseDevice() || !openAlsa()) {
         if (status != nullptr) *status = 1;
         return false;
       }
@@ -659,31 +687,149 @@ class MicCapture {
   }
 
   void stop() {
+    {
+      std::lock_guard<std::mutex> lock(watchMutex_);
+      watchStop_ = true;
+    }
+    watchCv_.notify_all();
+    if (watchThread_.joinable()) watchThread_.join();
+    stopSource();
+    callback_ = nullptr;
+  }
+
+ private:
+  struct Source {
+    const char *name;
+    bool voiceIn;
+    bool ecnr;
+    int card, dev;
+  };
+  static constexpr int kSourceCount = 4;
+  static const Source &source(int i) {
+    static const Source kSources[kSourceCount] = {
+        {"Sound with echo cancelling", true, true, 0, 0},
+        {"Sound without echo cancelling", true, false, 0, 0},
+        {"card 0 dev 0", false, false, 0, 0},
+        {"card 0 dev 1", false, false, 0, 1},
+    };
+    return kSources[i];
+  }
+  /* A live microphone is above this even in a quiet car, unless noise
+   * reduction removes it; silence on DA01 was at most 1. */
+  static constexpr int kSilentPeak = 32;
+  static constexpr unsigned kFirstWindow = 200; /* frames of 20 ms */
+  static constexpr unsigned kNextWindow = 150;
+  static constexpr int kNoFramesMs = 7000; /* after SoundVoiceIn's restarts */
+
+  static bool envSet(const char *name) {
+    const char *v = getenv(name);
+    return v != nullptr && *v != '\0';
+  }
+
+  void stopSource() {
     if (useVoiceIn_) {
       useVoiceIn_ = false;
       voiceIn_->stopCapture();
     }
     captureStop_.store(true);
-    if (captureThread_.joinable() &&
-        captureThread_.get_id() != std::this_thread::get_id()) {
-      captureThread_.join();
-    }
+    if (captureThread_.joinable()) captureThread_.join();
     closeResources();
-    callback_ = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(ringMutex_);
-      ringHead_ = 0;
-      ringCount_ = 0;
-    }
   }
 
- private:
-  static constexpr int kRingFrames = 32;
+  bool startSource(const Source &src) {
+    frameCount_.store(0);
+    peak_.store(0);
+    if (src.voiceIn) {
+      useVoiceIn_ = voiceIn_->startCapture(
+          [this](const uint8_t *data, size_t bytes) { deliver(data, bytes); },
+          src.ecnr);
+      return useVoiceIn_;
+    }
+    card_ = src.card;
+    dev_ = src.dev;
+    usePreferred_ = false;
+    if (!openAlsa()) return false;
+    captureStop_.store(false);
+    try {
+      captureThread_ = std::thread([this]() { captureLoop(); });
+    } catch (const std::exception &e) {
+      logf("microphone: capture thread failed: %s", e.what());
+      closeResources();
+      return false;
+    }
+    return true;
+  }
+
+  bool startWatched(int *status) {
+    int at = sourceIndex_;
+    bool ok = false;
+    for (int i = 0; i < kSourceCount && !ok; ++i) {
+      at = (sourceIndex_ + i) % kSourceCount;
+      ok = startSource(source(at));
+      if (!ok) logf("microphone: %s: not available", source(at).name);
+    }
+    if (status != nullptr) *status = ok ? 0 : 1;
+    if (!ok) return false;
+    watchStop_ = false;
+    try {
+      watchThread_ = std::thread([this, at]() { watchLoop(at); });
+    } catch (const std::exception &e) {
+      logf("microphone: watch thread failed: %s", e.what()); /* unwatched */
+    }
+    return true;
+  }
+
+  /* true: stop() was called */
+  bool watchWait(int ms) {
+    std::unique_lock<std::mutex> lock(watchMutex_);
+    return watchCv_.wait_for(lock, std::chrono::milliseconds(ms),
+                             [this]() { return watchStop_; });
+  }
+
+  /* Stay with the first source that is not silent and begin with it next
+   * time.  If all are, go back to the one of the start until the next call. */
+  void watchLoop(const int first) {
+    for (int i = 0; i < kSourceCount; ++i) {
+      const int at = (first + i) % kSourceCount;
+      if (i > 0) {
+        stopSource();
+        if (!startSource(source(at))) {
+          logf("microphone: %s: not available", source(at).name);
+          if (watchWait(1)) return;
+          continue;
+        }
+      }
+      const unsigned window = i == 0 ? kFirstWindow : kNextWindow;
+      const auto began = std::chrono::steady_clock::now();
+      bool heard = false;
+      for (;;) {
+        if (watchWait(100)) return;
+        const unsigned frames = frameCount_.load();
+        heard = peak_.load() > kSilentPeak;
+        if (heard || frames >= window) break;
+        if (frames == 0 && std::chrono::steady_clock::now() - began >
+                               std::chrono::milliseconds(kNoFramesMs)) {
+          break;
+        }
+        if (std::chrono::steady_clock::now() - began >
+            std::chrono::milliseconds(2 * kNoFramesMs)) {
+          break;
+        }
+      }
+      logf("microphone: %s: %s (peak %d after %u frames)", source(at).name,
+           heard ? "sound" : "silent", peak_.load(), frameCount_.load());
+      if (heard) {
+        sourceIndex_ = at;
+        return;
+      }
+    }
+    logf("microphone: every source is silent; back to %s", source(first).name);
+    stopSource();
+    if (!startSource(source(first)))
+      logf("microphone: %s: not available", source(first).name);
+  }
 
   bool parseDevice() {
-    card_ = 0;
-    dev_ = 0;
-    usePreferred_ = false;
     const char *env = getenv("AA_MIC_DEVICE");
     if (env == nullptr || *env == '\0') {
       return true;
@@ -704,9 +850,6 @@ class MicCapture {
   }
 
   bool openAlsa() {
-    if (!parseDevice()) {
-      return false;
-    }
     snd_pcm_t *pcm = nullptr;
     int card = card_;
     int dev = dev_;
@@ -730,8 +873,11 @@ class MicCapture {
       snd_pcm_close(pcm);
       return false;
     }
+    vlogf("microphone: card %d dev %d: %d to %d Hz, %d to %d channels", card,
+         dev, ci.min_rate, ci.max_rate, ci.min_voices, ci.max_voices);
     const int rate = 16000;
-    const int voices = 1;
+    /* The microphone can be on either channel; alsaLoop takes the louder. */
+    const int voices = ci.max_voices >= 2 ? 2 : 1;
     const int frameBytes = voices * 2;
     int frag = rate * frameBytes * 20 / 1000;
     if (ci.min_fragment_size > 0 && frag < ci.min_fragment_size) {
@@ -747,7 +893,7 @@ class MicCapture {
     memset(&params, 0, sizeof(params));
     params.channel = SND_PCM_CHANNEL_CAPTURE;
     params.mode = SND_PCM_MODE_BLOCK;
-    params.start_mode = SND_PCM_START_FULL;
+    params.start_mode = SND_PCM_START_DATA;
     params.stop_mode = SND_PCM_STOP_STOP;
     params.format.interleave = 1;
     params.format.format = SND_PCM_SFMT_S16_LE;
@@ -789,6 +935,9 @@ class MicCapture {
     }
     pcm_ = pcm;
     pcmFd_ = fd;
+    /* Reads must be whole fragments. */
+    alsaVoices_ = setup.format.voices == 2 ? 2 : 1;
+    alsaFrag_ = setup.buf.block.frag_size > 0 ? setup.buf.block.frag_size : frag;
     card_ = card;
     dev_ = dev;
     vlogf("microphone: opened capture card %d dev %d%s %d Hz %d ch frag %d",
@@ -815,6 +964,14 @@ class MicCapture {
   void deliver(const uint8_t *data, size_t bytes) {
     auto callback = callback_;
     if (!callback) return;
+    const int16_t *samples = reinterpret_cast<const int16_t *>(data);
+    int peak = peak_.load();
+    for (size_t i = 0; i < bytes / 2; ++i) {
+      const int v = samples[i] < 0 ? -(int)samples[i] : samples[i];
+      if (v > peak) peak = v;
+    }
+    peak_.store(peak);
+    frameCount_.fetch_add((unsigned)(bytes / kFrameBytes));
     size_t off = 0;
     while (off + kFrameBytes <= bytes) {
       callback(data + off, kFrameBytes);
@@ -863,8 +1020,9 @@ class MicCapture {
   }
 
   void alsaLoop() {
-    uint8_t frame[kFrameBytes];
-    size_t have = 0;
+    std::vector<uint8_t> raw((size_t)alsaFrag_);
+    std::vector<int16_t> mono;
+    int peaks[2] = {0, 0};
     while (!captureStop_.load()) {
       fd_set rfds;
       FD_ZERO(&rfds);
@@ -879,26 +1037,36 @@ class MicCapture {
         break;
       }
       if (sel == 0) continue;
-      ssize_t n = snd_pcm_plugin_read(pcm_, frame + have, kFrameBytes - have);
+      ssize_t n = snd_pcm_plugin_read(pcm_, raw.data(), raw.size());
       if (n > 0) {
-        have += (size_t)n;
-        while (have >= kFrameBytes) {
-          deliver(frame, kFrameBytes);
-          if (have > kFrameBytes) {
-            memmove(frame, frame + kFrameBytes, have - kFrameBytes);
-          }
-          have -= kFrameBytes;
+        const int16_t *in = reinterpret_cast<const int16_t *>(raw.data());
+        const size_t count = (size_t)n / 2 / (size_t)alsaVoices_;
+        for (size_t i = 0; i < count * (size_t)alsaVoices_; ++i) {
+          const int v = in[i] < 0 ? -(int)in[i] : in[i];
+          int &p = peaks[i % (size_t)alsaVoices_];
+          if (v > p) p = v;
+        }
+        const size_t ch = alsaVoices_ == 2 && peaks[1] > peaks[0] ? 1 : 0;
+        for (size_t i = 0; i < count; ++i)
+          mono.push_back(in[i * (size_t)alsaVoices_ + ch]);
+        const size_t whole = mono.size() * 2 / kFrameBytes * kFrameBytes;
+        if (whole > 0) {
+          deliver(reinterpret_cast<const uint8_t *>(mono.data()), whole);
+          mono.erase(mono.begin(), mono.begin() + (ptrdiff_t)(whole / 2));
         }
       } else if (n < 0 && errno != EAGAIN && errno != EINTR) {
+        const int err = errno;
         snd_pcm_channel_status_t status;
         memset(&status, 0, sizeof(status));
         status.channel = SND_PCM_CHANNEL_CAPTURE;
         snd_pcm_plugin_status(pcm_, &status);
         logf("microphone: capture read failed: errno %d status %d overrun %d",
-             errno, status.status, status.overrun);
+             err, status.status, status.overrun);
         break;
       }
     }
+    vlogf("microphone: card %d dev %d: channel peaks %d %d", card_, dev_,
+         peaks[0], peaks[1]);
   }
 
   FrameCallback callback_;
@@ -914,10 +1082,16 @@ class MicCapture {
   int pcmFd_ = -1;
   std::thread captureThread_;
   std::atomic<bool> captureStop_{false};
-  std::mutex ringMutex_;
-  uint8_t ring_[kRingFrames][kFrameBytes];
-  int ringHead_ = 0;
-  int ringCount_ = 0;
+  int alsaVoices_ = 1;
+  int alsaFrag_ = (int)kFrameBytes;
+  std::atomic<unsigned> frameCount_{0};
+  std::atomic<int> peak_{0}; /* since the source was started */
+  /* stop() joins the watch thread before it touches the source itself. */
+  std::thread watchThread_;
+  std::mutex watchMutex_;
+  std::condition_variable watchCv_;
+  bool watchStop_ = false;
+  int sourceIndex_ = 0; /* begin with this one */
 };
 
 struct MicCaptureService::Impl {

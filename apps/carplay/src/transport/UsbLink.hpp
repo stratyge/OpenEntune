@@ -52,6 +52,7 @@ class UsbLink {
   usb usb_{};
   std::atomic<bool> closing_{false};
   std::atomic<bool> opened_{false};
+  std::atomic<int> sending_{0}; /* threads in ncmSend() */
   std::thread ncmRx_;
   std::thread ncmStatus_;
   std::vector<unsigned char> rxBuf_;

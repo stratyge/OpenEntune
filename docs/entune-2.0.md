@@ -197,6 +197,10 @@ on the application pno, using the stock 20-buffer container/voice path.  ECNR
 is enabled unless explicitly disabled.  If VoiceIn is unavailable, the app
 falls back to ALSA capture.
 
+Without any of the overrides below, a source that delivers only silence is
+replaced during the call: Sound with ECNR, Sound without, card 0/dev 0, card
+0/dev 1.  The log names each with its peak level.
+
 Runtime overrides:
 
 | Variable | Effect |

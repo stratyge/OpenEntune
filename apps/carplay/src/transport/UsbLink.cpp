@@ -60,6 +60,11 @@ void UsbLink::close() {
   closing_.store(true);
   if (ncmRx_.joinable()) ncmRx_.join();
   if (ncmStatus_.joinable()) ncmStatus_.join();
+  /* ncm's sender thread is not ours to join.  closing_ keeps it from starting
+   * another transfer; the one it is in must end before usb_ is cleared.
+   * (Found by saadarzoo, ColtB45/OpenEntune pull request 6.) */
+  for (int i = 0; i < 350 && sending_.load() > 0; ++i) sleep_ms(10);
+  if (sending_.load() > 0) cpLog("ncm: a send is still running at close");
   if (opened_.load() || usb_.conn != nullptr) {
     usb_close(&usb_);
     std::memset(&usb_, 0, sizeof(usb_));
@@ -105,6 +110,12 @@ int UsbLink::ncmSendThunk(void *ctx, const unsigned char *block, unsigned n) {
 }
 
 int UsbLink::ncmSend(const unsigned char *block, unsigned n) {
+  struct Busy {
+    std::atomic<int> &n;
+    explicit Busy(std::atomic<int> &c) : n(c) { ++n; }
+    ~Busy() { --n; }
+  } busy(sending_);
+  if (closing_.load()) return -1; /* after the count: see close() */
   unsigned actual = 0;
   const int rc = usb_xfer(&usb_.ncm_out, const_cast<unsigned char *>(block), n,
                           1000, &actual);

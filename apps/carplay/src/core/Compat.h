@@ -33,6 +33,8 @@ struct cp_options {
 };
 
 extern struct cp_options g_opt;
+/* Size of the picture the iPhone sends; 0 until its stream says so. */
+extern volatile int g_picture_w, g_picture_h;
 extern volatile int g_stop;
 void cp_request_stop(void);
 

@@ -48,6 +48,109 @@ bool parseAvcConfig(const uint8_t *data, size_t size, AvcConfig *out) {
   return true;
 }
 
+namespace {
+
+// Bits of a NAL unit without its emulation prevention bytes.
+class Bits {
+ public:
+  Bits(const uint8_t *p, size_t n) {
+    for (size_t i = 0, zeros = 0; i < n; ++i) {
+      if (zeros >= 2 && p[i] == 3) {
+        zeros = 0;
+        continue;
+      }
+      zeros = p[i] ? 0 : zeros + 1;
+      d_.push_back(p[i]);
+    }
+  }
+  unsigned get(unsigned n) {
+    unsigned v = 0;
+    while (n--) {
+      if (at_ >= d_.size() * 8) {
+        bad_ = true;
+        return 0;
+      }
+      v = (v << 1) | ((d_[at_ / 8] >> (7 - at_ % 8)) & 1u);
+      ++at_;
+    }
+    return v;
+  }
+  unsigned ue() {
+    unsigned zeros = 0;
+    while (!bad_ && zeros < 31 && !get(1)) ++zeros;
+    return bad_ ? 0 : (1u << zeros) - 1 + get(zeros);
+  }
+  int se() {
+    const unsigned v = ue();
+    return (v & 1) ? (int)((v + 1) / 2) : -(int)(v / 2);
+  }
+  bool bad() const { return bad_; }
+
+ private:
+  std::vector<uint8_t> d_;
+  size_t at_ = 0;
+  bool bad_ = false;
+};
+
+}  // namespace
+
+bool pictureSize(const uint8_t *in, size_t size, int *width, int *height) {
+  size_t at = 0;
+  while (at + 4 < size && !(in[at] == 0 && in[at + 1] == 0 &&
+                            in[at + 2] == 1 && (in[at + 3] & 0x1f) == 7))
+    ++at;
+  if (at + 4 >= size) return false;
+  size_t end = at + 4;
+  while (end < size && !(end + 2 < size && in[end] == 0 && in[end + 1] == 0 &&
+                         in[end + 2] <= 1))
+    ++end;
+  Bits b(in + at + 4, end - at - 4);
+  const unsigned profile = b.get(8);
+  b.get(16);
+  b.ue();
+  unsigned chroma = 1;
+  if (profile == 100 || profile == 110 || profile == 122 || profile == 244 ||
+      profile == 44 || profile == 83 || profile == 86 || profile == 118 ||
+      profile == 128) {
+    chroma = b.ue();
+    if (chroma == 3) b.get(1);
+    b.ue();
+    b.ue();
+    b.get(1);
+    if (b.get(1)) return false;  // scaling lists: not sent by the iPhone
+  }
+  b.ue();
+  const unsigned order = b.ue();
+  if (order == 0) {
+    b.ue();
+  } else if (order == 1) {
+    b.get(1);
+    b.se();
+    b.se();
+    const unsigned n = b.ue();
+    for (unsigned i = 0; i < n && !b.bad(); ++i) b.se();
+  }
+  b.ue();
+  b.get(1);
+  const unsigned mbW = b.ue() + 1, mapH = b.ue() + 1;
+  const unsigned frameOnly = b.get(1);
+  if (!frameOnly) b.get(1);
+  b.get(1);
+  unsigned crop[4] = {0, 0, 0, 0};
+  if (b.get(1))
+    for (unsigned &c : crop) c = b.ue();
+  if (b.bad() || mbW > 512 || mapH > 512) return false;
+  const int unitX = chroma == 1 || chroma == 2 ? 2 : 1;
+  const int unitY = (chroma == 1 ? 2 : 1) * (frameOnly ? 1 : 2);
+  const int w = (int)(mbW * 16) - unitX * (int)(crop[0] + crop[1]);
+  const int h = (int)(mapH * 16 * (frameOnly ? 1 : 2)) -
+                unitY * (int)(crop[2] + crop[3]);
+  if (w <= 0 || h <= 0) return false;
+  *width = w;
+  *height = h;
+  return true;
+}
+
 size_t convertFrameToAnnexB(const uint8_t *in, size_t size,
                             unsigned nalLengthSize, std::vector<uint8_t> *out,
                             bool *key) {

@@ -37,6 +37,7 @@ struct cp_options g_opt = {
     .device_id = "",
     .bt_id = "",
 };
+volatile int g_picture_w, g_picture_h;
 volatile int g_stop;
 
 void cp_request_stop(void) { g_stop = 1; }
@@ -44,6 +45,19 @@ void cp_request_stop(void) { g_stop = 1; }
 static pthread_mutex_t g_log = PTHREAD_MUTEX_INITIALIZER;
 
 void cpCompatInit(void) {
+    {
+        /* Test: ask for a smaller picture, such as 640x384.  The physical size
+         * shrinks with it, so that buttons and text keep their size. */
+        const char *env = getenv("CP_PICTURE");
+        int w = 0, h = 0;
+        if (env && sscanf(env, "%dx%d", &w, &h) == 2 && w >= 320 && w <= 800 &&
+            h >= 240 && h <= 480 && w % 16 == 0 && h % 16 == 0) {
+            g_opt.width = w;
+            g_opt.height = g_opt.view_height = h;
+            g_opt.width_mm = (169 * w + 400) / 800;
+            g_opt.height_mm = (101 * h + 240) / 480;
+        }
+    }
     if (g_opt.width <= 0) g_opt.width = 800;
     if (g_opt.height <= 0) g_opt.height = 480;
     if (g_opt.view_height <= 0 || g_opt.view_height > g_opt.height)

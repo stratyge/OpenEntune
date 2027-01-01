@@ -96,6 +96,10 @@ class ScreenVideo {
   std::vector<int> ymap_;
   int mapSrcW_ = -1;
   int mapSrcH_ = -1;
+
+  /* Picture size each buffer's border was cleared for. */
+  int borderW_[2] = {-1, -1};
+  int borderH_[2] = {-1, -1};
 };
 
 }  // namespace aa

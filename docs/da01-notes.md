@@ -553,6 +553,27 @@ To try without new code: connect the iPhone in the stock Bluetooth setup as phon
 only, not as audio player (the two have separate icons, 2016 Sienna manual
 OM08009U page 54). Then the music should have no Bluetooth output to go to.
 
+## Phonetest19: a smaller picture
+
+Not run on the unit yet. In phonetest17 a frame cost about 35 ms of CPU to decode
+and 8 ms to convert, with the core fully used. `CP_PICTURE=640x384` asks the
+iPhone for 36 % fewer pixels:
+
+- cp-app reports that display size, a physical size reduced in step (135x81 mm,
+  so buttons keep their size) and a touch range to match.
+- openentuned centres a picture smaller than the panel in black. Scaling it up in
+  software would cost much of the gain. Scaling in the display hardware is
+  not tried: how that is driven on this unit is not known.
+- `PictureLayout.h` holds the placement for both drawing and touch. cp-app reads
+  the size the iPhone really sends from its SPS ("video: iPhone sends"), so touch
+  stays right if the iPhone ignores the request.
+- On a PC libavc needs 1.0 instead of 1.6 ms per frame at the same quality, 36 %
+  less.
+
+The launcher alternates: small on the first start, 800x480 on the next
+(`logs/was_small` on the stick; "picture:" in entry.txt). Whether the iPhone
+accepts 640x384 is not known.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

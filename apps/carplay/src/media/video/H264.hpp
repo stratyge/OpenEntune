@@ -19,6 +19,9 @@ struct AvcConfig {
 // body itself as avcC) and extracts SPS/PPS as Annex-B.
 bool parseAvcConfig(const uint8_t *data, size_t size, AvcConfig *out);
 
+// Reads the picture size from the first SPS in Annex-B data.
+bool pictureSize(const uint8_t *annexB, size_t size, int *width, int *height);
+
 // Converts a length-prefixed access unit to Annex-B. Sets *key when a NAL
 // unit of type 5 (IDR slice) is present.
 size_t convertFrameToAnnexB(const uint8_t *in, size_t size,

@@ -18,6 +18,7 @@
 #include "screen_video.h"
 
 #include "openentune/Logging.h"
+#include "openentune/PictureLayout.h"
 #include "system_status.h"
 
 #include <errno.h>
@@ -668,8 +669,8 @@ void ScreenVideo::present(const uint8_t *y, const uint8_t *u, const uint8_t *v,
 
   /*
    * BT.601 limited range (Y 16..235, U/V 16..240), the H.264 default.
-   * Nearest-neighbour scaling keeps the aspect ratio when the stream size
-   * differs from the window size.
+   * A picture that fits the window is centred in it, in black.  Any other
+   * size is stretched over the window by nearest neighbour.
    *
    * The panel scans out B,G,R,A even though the window is declared
    * SCREEN_FORMAT_RGBA8888 (verified with tools/color_bars: the panel
@@ -678,16 +679,30 @@ void ScreenVideo::present(const uint8_t *y, const uint8_t *u, const uint8_t *v,
   const bool aligned = ((uintptr_t)dst & 15) == 0 && (stride & 15) == 0 &&
                        ((uintptr_t)dst & 3) == 0;
   uint64_t p0 = profile_ ? nowNs() : 0;
-  if (w == width_ && h == height_ && (width_ & 7) == 0 && aligned &&
+  if (w <= width_ && h <= height_ && (w & 7) == 0 && aligned &&
       yStride >= w && uStride >= (w >> 1)) {
-    for (int dy = 0; dy < height_; ++dy) {
+    const openentune_picture place =
+        openentune_place_picture(width_, height_, w, h);
+    if (borderW_[idx] != w || borderH_[idx] != h) {
+      if (place.w != width_ || place.h != height_) {
+        for (int dy = 0; dy < height_; ++dy) {
+          uint32_t *d32 = (uint32_t *)(dst + (size_t)dy * stride);
+          for (int dx = 0; dx < width_; ++dx) d32[dx] = 0xff000000u;
+        }
+      }
+      borderW_[idx] = w;
+      borderH_[idx] = h;
+    }
+    uint8_t *first = dst + (size_t)place.y * stride + (size_t)place.x * 4;
+    for (int dy = 0; dy < h; ++dy) {
       const uint8_t *yrow = y + (size_t)dy * yStride;
       const uint8_t *urow = u + (size_t)(dy >> 1) * uStride;
       const uint8_t *vrow = v + (size_t)(dy >> 1) * uStride;
-      uint8_t *drow = dst + (size_t)dy * stride;
-      convertRowNeon(yrow, urow, vrow, drow, width_);
+      uint8_t *drow = first + (size_t)dy * stride;
+      convertRowNeon(yrow, urow, vrow, drow, w);
     }
   } else {
+    borderW_[idx] = borderH_[idx] = -1;
     /* Scaling / odd-stride fallback.  Precompute the nearest-neighbour
      * source indices so the hot loop has no integer divisions. */
     if ((int)xmap_.size() != width_ || mapSrcW_ != w ||
@@ -775,6 +790,7 @@ bool ScreenVideo::setVisible(bool visible) {
 }
 
 void ScreenVideo::shutdown() {
+  borderW_[0] = borderW_[1] = borderH_[0] = borderH_[1] = -1;
   if (decoder_ != nullptr) {
     ivd_delete_ip_t delIp;
     ivd_delete_op_t delOp;

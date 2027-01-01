@@ -81,6 +81,13 @@ bool VideoReceiver::handleMessage(unsigned char *body, unsigned size,
       return true;
     }
     config_ = std::move(cfg);
+    int w = 0, h = 0;
+    if (pictureSize(config_.annexB.data(), config_.annexB.size(), &w, &h)) {
+      cpLogv("video: iPhone sends %dx%d, asked for %dx%d", w, h, g_opt.width,
+             g_opt.height);
+      g_picture_w = w;
+      g_picture_h = h;
+    }
     if (!config_.annexB.empty())
       platform_.sendVideoConfig(config_.annexB.data(), config_.annexB.size());
     return true;

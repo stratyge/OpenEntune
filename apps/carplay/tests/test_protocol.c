@@ -333,6 +333,46 @@ static void test_airplay(void) {
         bp_free(info);
     }
 
+    /* CP_PICTURE: a smaller picture, with the touch range to match. */
+    {
+        const struct cp_options saved = g_opt;
+        struct bp *info;
+        const struct bp *d, *area, *touch = 0, *hids, *desc;
+        setenv("CP_PICTURE", "640x384", 1);
+        cpCompatInit();
+        info = airplay_build_info_plist();
+        d = bp_get(info, "displays")->items[0];
+        area = bp_get(d, "viewAreas")->items[0];
+        check(bp_num_or(d, "widthPixels", 0) == 640 &&
+                  bp_num_or(d, "heightPixels", 0) == 384 &&
+                  bp_num_or(d, "widthPhysical", 0) == 135 &&
+                  bp_num_or(d, "heightPhysical", 0) == 81 &&
+                  bp_num_or(area, "widthPixels", 0) == 640 &&
+                  bp_num_or(area, "heightPixels", 0) == 384,
+              "CP_PICTURE changes display and view area");
+        hids = bp_get(info, "hidDevices");
+        for (unsigned i = 0; i < hids->n; ++i) {
+            const char *uuid = bp_text(hids->items[i], "uuid");
+            if (uuid && !strcmp(uuid, "2a2a2a2e")) touch = hids->items[i];
+        }
+        desc = touch ? bp_get(touch, "hidDescriptor") : 0;
+        {
+            static const unsigned char x[] = {0x09, 0x30, 0x15, 0x00, 0x26, 0x80, 0x02},
+                                       y[] = {0x09, 0x31, 0x15, 0x00, 0x26, 0x80, 0x01};
+            check(desc && desc->n == 62 &&
+                      !memcmp(desc->d + 34, x, sizeof(x)) &&
+                      !memcmp(desc->d + 47, y, sizeof(y)),
+                  "touch range is 640x384");
+        }
+        bp_free(info);
+        g_opt = saved;
+        setenv("CP_PICTURE", "100x9999", 1);
+        cpCompatInit();
+        check(g_opt.width == 800 && g_opt.height == 480,
+              "nonsense in CP_PICTURE is ignored");
+        unsetenv("CP_PICTURE");
+    }
+
     /* Full loopback /info request through the AirPlay listener. */
     {
         struct net_addr addr;

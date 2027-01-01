@@ -15,6 +15,7 @@
 #include "media/mic/MicSender.hpp"
 #include "media/video/H264.hpp"
 #include "net/Net.h"
+#include "openentune/PictureLayout.h"
 
 using namespace openentune::carplay;
 
@@ -40,6 +41,38 @@ int main() {
   check(cfg.annexB[0] == 0 && cfg.annexB[3] == 1 && cfg.annexB[4] == 0x67 &&
             cfg.annexB[6] == 0 && cfg.annexB[9] == 1 && cfg.annexB[10] == 0x68,
         "avcC start codes");
+
+  // The stream header of an iPhone on the DA01, 800x480 (log of 2026-12-31).
+  const uint8_t sps[] = {0, 0, 0, 1, 0x27, 0x64, 0x00, 0x1e, 0xac, 0x13, 0x14,
+                         0x50, 0x32, 0x0f, 0x69, 0xb8, 0x08, 0x68, 0x30, 0x36,
+                         0x82, 0x21, 0x19, 0x60, 0, 0, 0, 1, 0x28, 0xee, 0x3c,
+                         0xb0};
+  int pw = 0, ph = 0;
+  check(pictureSize(sps, sizeof(sps), &pw, &ph) && pw == 800 && ph == 480,
+        "picture size from the iPhone's SPS");
+  check(!pictureSize(sps, 9, &pw, &ph) && pw == 800, "cut-off SPS is refused");
+
+  openentune_picture full = openentune_place_picture(800, 480, 800, 480);
+  int tx = 799, ty = 479;
+  check(openentune_touch_picture(&full, 800, 480, &tx, &ty) && tx == 799 &&
+            ty == 479,
+        "full picture: touch unchanged");
+  openentune_picture small = openentune_place_picture(800, 480, 640, 384);
+  check(small.x == 80 && small.y == 48 && small.w == 640 && small.h == 384,
+        "small picture is centred");
+  tx = 80, ty = 48;
+  bool in = openentune_touch_picture(&small, 640, 384, &tx, &ty) != 0;
+  check(in && tx == 0 && ty == 0, "small picture: top left corner");
+  tx = 719, ty = 431;
+  in = openentune_touch_picture(&small, 640, 384, &tx, &ty) != 0;
+  check(in && tx == 639 && ty == 383, "small picture: bottom right corner");
+  tx = 20, ty = 470;
+  in = openentune_touch_picture(&small, 640, 384, &tx, &ty) != 0;
+  check(!in && tx == 0 && ty == 383, "touch in the border is told apart");
+  // The iPhone ignored the request and sends 800x480: range stays as declared.
+  tx = 400, ty = 240;
+  in = openentune_touch_picture(&full, 640, 384, &tx, &ty) != 0;
+  check(in && tx == 320 && ty == 192, "full picture, small touch range");
 
   const uint8_t frame[] = {0x00, 0x00, 0x00, 0x02, 0x65, 0x88,
                            0x00, 0x00, 0x00, 0x02, 0x41, 0xee};

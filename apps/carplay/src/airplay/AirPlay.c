@@ -348,6 +348,15 @@ static const unsigned char PHONE_DESCRIPTOR[] = {
     0x09, 0xb7, 0x09, 0xb8, 0x09, 0xb9, 0x09, 0xba, 0x09, 0xbb, 0x05, 0x07,
     0x09, 0x2a, 0x75, 0x08, 0x95, 0x01, 0x81, 0x00, 0xc0};
 
+/* The touch descriptor with the size of the picture as its range. */
+static const unsigned char *touch_descriptor(void) {
+    static unsigned char d[sizeof(TOUCH_DESCRIPTOR)];
+    memcpy(d, TOUCH_DESCRIPTOR, sizeof(d));
+    put16le(d + 39, (unsigned)g_opt.width);
+    put16le(d + 52, (unsigned)g_opt.height);
+    return d;
+}
+
 static struct bp *resource(int id) {
     struct bp *r = bp_dict();
     bp_set(r, "resourceID", bp_int(id));
@@ -467,7 +476,7 @@ struct bp *airplay_build_info_plist(void) {
     if (!g_opt.rounded) bp_set(disp, "cornerMasks", bp_bool(1));
     list = bp_set(d, "hidDevices", bp_array());
     bp_add(list, hid_device(AIRPLAY_HID_TOUCH, "Entune Touch Screen",
-                            TOUCH_DESCRIPTOR, sizeof(TOUCH_DESCRIPTOR)));
+                            touch_descriptor(), sizeof(TOUCH_DESCRIPTOR)));
     bp_add(list, hid_device(AIRPLAY_HID_MEDIA, "Entune Media Keys",
                             MEDIA_DESCRIPTOR, sizeof(MEDIA_DESCRIPTOR)));
     bp_add(list, hid_device(AIRPLAY_HID_PHONE, "Entune Telephony",

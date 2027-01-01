@@ -475,8 +475,15 @@ Looked at and not done:
 - **Skipping the deblocking filter** saves about 18 % of decoding on the host
   (x86), but later frames build on the unfiltered ones: luma PSNR fell from 40 to
   30 dB within 120 frames and to 27 dB after 180.
-- **Hardware decoding**: no video codec firmware was found in the stock system (a
-  search by name, not proof).
+- **Hardware decoding**: looks out of reach, not proven impossible. On this chip
+  family TI runs the H.264 engine from the Video-M3 core. Here the stock LAN
+  server exchanges vehicle-network messages with that core (`CommCM3`, queues
+  `A8->VIDEOM3_MQ` and `VIDEOM3->A8_MQ`, an M3 watchdog), and its semaphores
+  (`commcm3_send_sem`, `commcm3_recv_sem`) exist on the running unit. Loading
+  decoder firmware there would probably stop the vehicle network, so do not try.
+  No codec names and no M3 firmware were found in the eMMC dump or the boot
+  filesystem. The M3 firmware must come from a place the backup lacks (the QSPI
+  dump is empty), so what it contains is unknown.
 - **Avoiding libavc's copy of each finished frame** (`u4_share_disp_buf`): the
   first try on the host failed with decoder errors; not pursued yet.
 

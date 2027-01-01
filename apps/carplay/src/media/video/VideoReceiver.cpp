@@ -17,11 +17,13 @@ namespace openentune {
 namespace carplay {
 
 namespace {
-// Packets openentuned may have waiting before we stop reading from the iPhone.
-constexpr uint32_t kMaxWaiting = 3;
-// Bytes the iPhone may have on the way.  A frame is about 3 KB, so the 64 KB of
+// Packets openentuned may have unfinished before we stop reading from the
+// iPhone: one being decoded, and the next is read meanwhile.  Every further one
+// adds a frame of lag and does not make decoding faster.
+constexpr uint32_t kMaxWaiting = 1;
+// Bytes the iPhone may have on the way.  A frame is 3 to 5 KB, so the 64 KB of
 // the stack held some 20 frames: over 2 s of lag at 8 frames/s.
-constexpr int kWindow = 16 * 1024;
+constexpr int kWindow = 8 * 1024;
 constexpr unsigned char kAud[] = {0, 0, 0, 1, 0x09, 0xf0};
 }
 

@@ -447,6 +447,39 @@ so microphone and wiring are fine. Toyota's tech tips on the circuit do not appl
 Next: record a stock call with it, then decide how CarPlay can ask for the same.
 Sending on the vehicle bus needs Ty's agreement first.
 
+## Video lag: where it comes from, and phonetest16
+
+Not run on the unit yet; the numbers are from earlier logs and a host test.
+
+- Decoding takes about 30 to 37 ms of CPU per frame, so the core could do
+  roughly 25 frames/s if it were free. Stock programs use over half of it, and
+  8 to 11 frames/s are what is left. At that rate **every frame waiting
+  anywhere is about 0.1 s of lag**, so phonetest16 shortens the queues first.
+- **libavc held frames back.** In display order (`IVD_DISPLAY_FRAME_OUT`) it
+  keeps at least one frame, and up to the level's limit when the stream header
+  does not give a number. In the host test it kept 2 of 240 frames to the end; in
+  decode order none, with the same picture. Correct only without reordered (B)
+  frames, as expected for live projection. What the iPhone's header says was
+  never logged; "stream header" in the log now has it.
+- `cp-app` lets 1 packet be unfinished instead of 3, and the iPhone have 8 KB on
+  the way instead of 16.
+- YUV to BGRA computes each colour term once per chroma sample rather than once
+  per pixel. Same output as before on 85,536 rows (intrinsics modelled on the host);
+  speed on the unit not measured.
+- `CP_MAX_FPS` (5 to 60) sets the rate asked of the iPhone (`maxFPS`). The
+  phonetest16 launcher uses 30 on odd runs and 15 on even ones. Whether the
+  iPhone respects 15 is not known.
+
+Looked at and not done:
+
+- **Skipping the deblocking filter** saves about 18 % of decoding on the host
+  (x86), but later frames build on the unfiltered ones: luma PSNR fell from 40 to
+  30 dB within 120 frames and to 27 dB after 180.
+- **Hardware decoding**: no video codec firmware was found in the stock system (a
+  search by name, not proof).
+- **Avoiding libavc's copy of each finished frame** (`u4_share_disp_buf`): the
+  first try on the host failed with decoder errors; not pursued yet.
+
 ## Build fixes made along the way (not DA01-specific)
 
 Found and fixed two real, pre-existing bugs in the upstream build scripts,

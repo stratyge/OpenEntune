@@ -49,6 +49,12 @@ void cpCompatInit(void) {
     if (g_opt.view_height <= 0 || g_opt.view_height > g_opt.height)
         g_opt.view_height = g_opt.height;
     if (g_opt.fps <= 0) g_opt.fps = 30;
+    {
+        /* Frames/s we ask the iPhone for. */
+        const char *env = getenv("CP_MAX_FPS");
+        const int fps = env ? atoi(env) : 0;
+        if (fps >= 5 && fps <= 60) g_opt.fps = fps;
+    }
     if (g_opt.width_mm <= 0) g_opt.width_mm = 169;
     if (g_opt.height_mm <= 0) g_opt.height_mm = 101;
     if (g_opt.car_name[0] == '\0')

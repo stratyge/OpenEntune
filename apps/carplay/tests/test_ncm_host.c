@@ -96,8 +96,8 @@ static int car(void)
             break;
         net_send(c, b, n);
         total += n;
-        offered = net_limit_window(c, 16384);
-        if (offered > 16384 && total > 1 << 20)
+        offered = net_limit_window(c, 8192);
+        if (offered > 8192 && total > 1 << 20)
             return say("car: window still %d after %d bytes", offered, total), 1;
     }
     if (ncm_start_again(ms_now() + 60000, 1))

@@ -168,28 +168,26 @@ struct YuvConstants {
   int16x8_t k516d;   /* 516*128 - 65536 == 512 */
 };
 
-static inline void convert8Neon(const uint8x8_t y8, const uint8x8_t u8,
-                                const uint8x8_t v8, uint8x8_t &r8,
-                                uint8x8_t &g8, uint8x8_t &b8,
-                                const YuvConstants &k) {
-  int16x8_t c = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(y8)), k.off16);
-  int16x8_t d = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(u8)), k.off128);
-  int16x8_t e = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(v8)), k.off128);
+/* The chroma part of eight samples, each shared by two pixels in a row. */
+struct ChromaTerms {
+  int16x8_t r, g, b;
+};
 
-  /* y = round(298*c/256), etc. */
-  int16x8_t yterm = vaddq_s16(vqrdmulhq_s16(c, k.k298),
-                              vshlq_n_s16(c, 1));
-  int16x8_t rterm = vaddq_s16(vqrdmulhq_s16(e, k.k409v),
-                              vshlq_n_s16(e, 1));
-  int16x8_t gd = vqrdmulhq_s16(d, k.km100d);
-  int16x8_t ge = vqrdmulhq_s16(e, k.km208v);
-  int16x8_t bterm = vaddq_s16(vqrdmulhq_s16(d, k.k516d),
-                              vshlq_n_s16(d, 1));
+static inline ChromaTerms chromaNeon(const uint8x8_t u8, const uint8x8_t v8,
+                                     const YuvConstants &k) {
+  const int16x8_t d = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(u8)), k.off128);
+  const int16x8_t e = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(v8)), k.off128);
+  ChromaTerms t;
+  t.r = vaddq_s16(vqrdmulhq_s16(e, k.k409v), vshlq_n_s16(e, 1));
+  t.g = vaddq_s16(vqrdmulhq_s16(d, k.km100d), vqrdmulhq_s16(e, k.km208v));
+  t.b = vaddq_s16(vqrdmulhq_s16(d, k.k516d), vshlq_n_s16(d, 1));
+  return t;
+}
 
-  /* vqmovun_s16 already saturates signed 16-bit to 0..255. */
-  r8 = vqmovun_s16(vaddq_s16(yterm, rterm));
-  g8 = vqmovun_s16(vaddq_s16(vaddq_s16(yterm, gd), ge));
-  b8 = vqmovun_s16(vaddq_s16(yterm, bterm));
+/* y = round(298*c/256) */
+static inline int16x8_t lumaNeon(const uint8x8_t y8, const YuvConstants &k) {
+  const int16x8_t c = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(y8)), k.off16);
+  return vaddq_s16(vqrdmulhq_s16(c, k.k298), vshlq_n_s16(c, 1));
 }
 
 void convertRowNeon(const uint8_t *yrow, const uint8_t *urow,
@@ -210,15 +208,26 @@ void convertRowNeon(const uint8_t *yrow, const uint8_t *urow,
     /* One 8-byte U/V load supplies 16 pixels (4:2:0, 2:1 horizontally). */
     const uint8x8_t u8 = vld1_u8(urow + (x >> 1));
     const uint8x8_t v8 = vld1_u8(vrow + (x >> 1));
-    const uint8x8x2_t uz = vzip_u8(u8, u8);
-    const uint8x8x2_t vz = vzip_u8(v8, v8);
-    uint8x8_t r0, g0, b0, r1, g1, b1;
-    convert8Neon(vld1_u8(yrow + x), uz.val[0], vz.val[0], r0, g0, b0, k);
-    convert8Neon(vld1_u8(yrow + x + 8), uz.val[1], vz.val[1], r1, g1, b1, k);
+    /* The decoded planes no longer fit the L2 cache: fetch ahead. */
+    __builtin_prefetch(yrow + x + 128);
+    if ((x & 127) == 0) {
+      __builtin_prefetch(urow + (x >> 1) + 64);
+      __builtin_prefetch(vrow + (x >> 1) + 64);
+    }
+    const ChromaTerms t = chromaNeon(u8, v8, k);
+    const int16x8x2_t r2 = vzipq_s16(t.r, t.r);
+    const int16x8x2_t g2 = vzipq_s16(t.g, t.g);
+    const int16x8x2_t b2 = vzipq_s16(t.b, t.b);
+    const int16x8_t y0 = lumaNeon(vld1_u8(yrow + x), k);
+    const int16x8_t y1 = lumaNeon(vld1_u8(yrow + x + 8), k);
+    /* vqmovun_s16 already saturates signed 16-bit to 0..255. */
     uint8x16x4_t out;
-    out.val[0] = vcombine_u8(b0, b1);
-    out.val[1] = vcombine_u8(g0, g1);
-    out.val[2] = vcombine_u8(r0, r1);
+    out.val[0] = vcombine_u8(vqmovun_s16(vaddq_s16(y0, b2.val[0])),
+                             vqmovun_s16(vaddq_s16(y1, b2.val[1])));
+    out.val[1] = vcombine_u8(vqmovun_s16(vaddq_s16(y0, g2.val[0])),
+                             vqmovun_s16(vaddq_s16(y1, g2.val[1])));
+    out.val[2] = vcombine_u8(vqmovun_s16(vaddq_s16(y0, r2.val[0])),
+                             vqmovun_s16(vaddq_s16(y1, r2.val[1])));
     out.val[3] = alpha;
     vst4q_u8(drow + (size_t)x * 4, out);
   }
@@ -226,6 +235,15 @@ void convertRowNeon(const uint8_t *yrow, const uint8_t *urow,
   for (; x < width; ++x) {
     dst[x] = yuvToWord(yrow[x], urow[x >> 1], vrow[x >> 1]);
   }
+}
+
+/* The start of the stream: its SPS says how frames are ordered. */
+void logStreamHeader(const std::vector<uint8_t> &data) {
+  char hex[2 * 64 + 1];
+  const size_t n = data.size() < 64 ? data.size() : 64;
+  for (size_t i = 0; i < n; ++i) snprintf(hex + 2 * i, 3, "%02x", data[i]);
+  hex[2 * n] = '\0';
+  vlogv("stream header %s", hex);
 }
 
 /* libavc asks the application for aligned memory. */
@@ -371,7 +389,11 @@ bool ScreenVideo::decodeHeader() {
   memset(&cfgOp, 0, sizeof(cfgOp));
   cfgIp.s_ivd_ctl_set_config_ip_t.u4_disp_wd = 0;
   cfgIp.s_ivd_ctl_set_config_ip_t.e_frm_skip_mode = IVD_SKIP_NONE;
-  cfgIp.s_ivd_ctl_set_config_ip_t.e_frm_out_mode = IVD_DISPLAY_FRAME_OUT;
+  /* Hand out each frame as soon as it is decoded.  In display order libavc
+   * holds back at least one frame, and as many as the stream's level allows
+   * when its header does not say how many: seconds of lag at 8 frames/s.
+   * Projection streams are live and have no reordered (B) frames. */
+  cfgIp.s_ivd_ctl_set_config_ip_t.e_frm_out_mode = IVD_DECODE_FRAME_OUT;
   cfgIp.s_ivd_ctl_set_config_ip_t.e_vid_dec_mode = IVD_DECODE_HEADER;
   cfgIp.s_ivd_ctl_set_config_ip_t.e_cmd = IVD_CMD_VIDEO_CTL;
   cfgIp.s_ivd_ctl_set_config_ip_t.e_sub_cmd = IVD_CMD_CTL_SETPARAMS;
@@ -445,6 +467,7 @@ bool ScreenVideo::decodeHeader() {
   }
 
   headerDone_ = true;
+  logStreamHeader(pending_);
   vlogv("stream %dx%d, %d planes (%u/%u/%u bytes)", picWidth_, picHeight_,
        planeCount_, (unsigned)planeSize_[0], (unsigned)planeSize_[1],
        (unsigned)planeSize_[2]);
@@ -582,7 +605,7 @@ void ScreenVideo::decodePending() {
     if (decOp.s_ivd_video_decode_op_t.u4_output_present) {
       /* Far behind: show only some of the waiting frames.  Every one still has
        * to be decoded, but converting and posting it is saved: about 5 ms of
-       * 40, so up to the 3 frames cp-app lets wait it is better to show all. */
+       * 40.  cp-app lets only 1 wait, so this is for a sender without limit. */
       const uint64_t shown = nowNs();
       if (backlog_ > 3 && shown - lastPresentNs_ < 100000000ull) {
         ++skipped_;

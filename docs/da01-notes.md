@@ -506,20 +506,33 @@ left out. Replies to us are marked <.
 
 - A call makes the phone (`6D`) the active source in place of the music (`DB`),
   at the amplifier (`74`) too. `nn` counts up.
-- Voice recognition leaves the source alone and has unit `85` ask `A4` for
-  something (`C6`) that is confirmed (`D8`) before the capture, and given back
-  (`C7`) at the end. The `50 12` messages go with the screen, not the sound:
-  they also come with the call screen.
-- Voice recognition uses `VoiceIn_GetDevID(1)` and the no-effect filter in
-  `Sound.exe`. That is the path on which CarPlay got pure silence in phonetest15,
-  so the difference lies outside `Sound.exe`.
-- **Best candidate for the microphone: `C6`/`C8` to `A4`, ended by `C7`/`C9`.**
-  It keeps the music source. Not proven: only messages of the audio manager are in
-  the log, other programs may do something too, and it has not been tried.
+- **`85 A4 C6` is not a microphone switch** (first taken for one). In `kingdom.exe`
+  it is sent only by `PUG::PXY::SSVolUnitProxy` (`pug_pxy_ssvolunit.cpp`, system
+  sound volume) with a `CmdStartVoice`: room for the spoken prompt over the music,
+  with its volume in the data. `C7` ends it, `C8`/`C9` go with the answers
+  `D8`/`D9`. So nothing was sent on the bus, and there is no reason to.
+- The `50 12` messages go with the screen; they also come with the call screen.
+- `MicStart(true)` in the log (both calls and voice) only tells the part of
+  kingdom that asked that it may use the microphone.
+- So for voice recognition **no message that opens the microphone was found** in
+  what kingdom logs. It records through the same `VoiceIn` device as we do.
+- How sending works, for the record: `AvcLan_Transmission(mode, msg, cycle)` posts
+  message 0xab00 to the LAN server (pno 0x3ab) and returns 5 (over 0xfc bytes) or 1
+  (not posted). The server does not check who sends, and a failed transmission is
+  only logged.
 
-Nothing has been sent on the bus. A test that does so needs Ty's agreement, and
-first a check of how `AvcLan_Transmission` fails, and of what kingdom does with a
-`D8` it did not ask for.
+## Microphone test without CarPlay (mictest1, not run on the unit yet)
+
+Every silent recording so far was made during a CarPlay call. `mic_test`
+(`targets/entune-2.0/platform/mic_test.cpp`) records through the same path with
+nothing else of OpenEntune running and writes the loudness of each second, not
+the sound: plain 5 to 120 s, echo cancelling 120 to 180 s, closed 180 to 300 s
+(voice command by hand), plain 300 to 390 s.
+
+- Sound at once: something in our CarPlay setup silences the microphone.
+- Silent first, sound after the voice command: the stock system opens it and
+  leaves it open.
+- Silent throughout: it is open only while the stock system uses it.
 
 ## Video lag: where it comes from, and phonetest16
 

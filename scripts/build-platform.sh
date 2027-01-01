@@ -81,5 +81,8 @@ $STRIP -o "$OUT/openentuned.stripped" "$OUT/openentuned" 2>/dev/null || cp "$OUT
 echo "==> linking tone_test"
 $CXX $CXXFLAGS -o "$OUT/tone_test" "$REPO/targets/entune-2.0/platform/tone_test.cpp" "$OUT/platform_log.o" $LDFLAGS -L$QNX_TARGET/armle-v7/lib -l:libasound.so.2 -lm
 $STRIP -o "$OUT/tone_test.stripped" "$OUT/tone_test"
+echo "==> linking mic_test"
+$CXX $CXXFLAGS -o "$OUT/mic_test" "$REPO/targets/entune-2.0/platform/mic_test.cpp" "$OUT/mic_capture.o" "$OUT/platform_log.o" "$OUT/acua_gotfix.o" "$OUT/acua_gotfix_table.o" $LDFLAGS -L$QNX_TARGET/armle-v7/lib -l:libasound.so.2 -lm
+$STRIP -o "$OUT/mic_test.stripped" "$OUT/mic_test"
 echo "==> $OUT/openentuned"
 ls -l "$OUT/openentuned" "$OUT/openentuned.stripped"

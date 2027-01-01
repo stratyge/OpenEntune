@@ -642,7 +642,7 @@ OM08009U page 54). Then the music should have no Bluetooth output to go to.
 
 ## Phonetest19: a smaller picture
 
-Not run on the unit yet. In phonetest17 a frame cost about 35 ms of CPU to decode
+Results are in the next section. In phonetest17 a frame cost about 35 ms of CPU to decode
 and 8 ms to convert, with the core fully used. `CP_PICTURE=640x384` asks the
 iPhone for 36 % fewer pixels:
 
@@ -658,8 +658,43 @@ iPhone for 36 % fewer pixels:
   less.
 
 The launcher alternates: small on the first start, 800x480 on the next
-(`logs/was_small` on the stick; "picture:" in entry.txt). Whether the iPhone
-accepts 640x384 is not known.
+(`logs/was_small` on the stick; "picture:" in entry.txt).
+
+## Nineteenth phone test (2027-01-01): the smaller picture is faster
+
+Two runs of phonetest19, about 3.5 minutes each. CarPlay started at the first
+plug-in both times. The driver found the smaller picture snappier.
+
+- **The iPhone accepts 640x384** ("iPhone sends 640x384").
+- Averages of the "profile:" lines, without the first of each run:
+
+  | | 640x384 (run 1) | 800x480 (run 2) |
+  |---|---|---|
+  | frames/s | 8.1 (6.3 to 10.0) | 5.0 (4.4 to 5.4) |
+  | CPU to decode a frame | 25 ms | 40 ms |
+  | time to decode a frame | 99 ms | 162 ms |
+  | time to show it | 21 ms | 26 ms |
+
+  Music played in all of run 2 but only the later part of run 1. With music, run
+  1 had 6.3 to 8.1 frames/s. What was on screen was not the same either.
+- **Navigation thread t127 took 11 to 31 % of the CPU in nearly all of both
+  runs**, after the first 30 s or so. In phonetest17 it was mostly idle, and 800x480
+  ran at 8.6 frames/s on average. So these runs had worse conditions, and the two
+  versions' frame rates cannot be compared directly.
+- That thread used about 24 s of CPU in phonetest17 and 29 s in the second run of
+  phonetest16, in bursts, then went quiet. Here it had used 21 and 30 s when the logs
+  ended. It may be a fixed piece of work that our equal priority (21) stretches
+  out; not proven. At 15 frames/s the small picture needs roughly half the CPU
+  (decoding plus converting), so decoding just above 21 might still leave that
+  thread some time. At 800x480 it would leave little.
+- **The chip recovery from phonetest18 worked** in run 2: the second signature timed
+  out after 2.4 s, the next did not fit, the third was good. 3.5 s in all, same
+  plug-in.
+- Run 1 had no pairing keys on the stick: cp-app made them in 9.3 s, the
+  iPhone asked for Trust, and CarPlay followed. Run 2 reused them.
+- **How the runs ended is not in the logs.** Run 1 was last written at 198 s, and by
+  the unit's clock run 2 booted at most about 10 s later. That fits a reset as
+  well as switching off and on. Run 2 ended between about 220 and 236 s.
 
 ## Build fixes made along the way (not DA01-specific)
 

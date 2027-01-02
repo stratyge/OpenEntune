@@ -866,6 +866,8 @@ Open points and risks:
   `cancelPause` at the end). CarPlay plays on the music source, so the other
   person would probably not be heard. An own `C6` with a smaller value while
   kingdom holds the session might cure that; not known if `A4` accepts it.
+  Toyota's own table (0x100491c: type, volume, silencing) has `01 03 00` besides the
+  voice command's `03 03 7F`: same volume, silencing 0.
 - A wrong message to kingdom could crash it, which restarts the unit.
 - If our program dies, kingdom keeps the session: the music stays silent until the
   feature is ended or the unit restarts. A test needs an end message on every way

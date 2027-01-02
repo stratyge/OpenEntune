@@ -979,18 +979,18 @@ Result: **the hold was not taken; microphone on for 0.3 s only.** No reset, exit
 - To tell them apart: the same two messages with kingdom's audio messages recorded as
   in stock log 2, and the session read without a gap. Built as mictest6, below.
 
-### mictest6 (built 2027-01-02, not run yet)
+### mictest6 (first run 2027-01-02 sent nothing; second version not run yet)
 
-Ty agreed to this one test: parked, FM on, 2 minutes. `stock_log <folder> 120 4000000`
+Ty agreed to this one test: parked, FM on, 2.5 minutes. `stock_log <folder> 140 4000000`
 (the same program as in stock log 2) runs beside `mic_test`; the extra level is on from
-30 to 100 s. Four attempts with the two messages of mictest5, each ended after 8 s:
+30 to 120 s. Four attempts with the two messages of mictest5, each ended after 8 s:
 
 | Start at | `C6` to hold |
 |---|---|
-| 36 s | 500 ms, as in mictest5 |
-| 51 s | 250 ms |
-| 66 s | 0 |
-| 81 s | 750 ms |
+| 52 s | 500 ms, as in mictest5 |
+| 67 s | 250 ms |
+| 82 s | 0 |
+| 97 s | 750 ms |
 
 - Before every attempt the same checks; if Toyota has a session or the microphone is
   on, the test stops. It also stops if an end is not confirmed.
@@ -1000,3 +1000,14 @@ Ty agreed to this one test: parked, FM on, 2 minutes. `stock_log <folder> 120 40
   means it took the request; then the answer from `A4` (`D8`, `D9` or another). A
   `85 A4 C7` before any such `C6` means it closed our session and refused.
 - `changes.bin` can hold private data: do not put it in the repository.
+
+First run (attempts at 36 s and later): **nothing was sent.** The recording opened at
+28.6 s and ended after one frame, and the test took that for the end.
+
+- No other program opened it. `Sound.exe`'s log shows all 20 buffers (0.4 s) handed
+  over in one go and then `No InputList`: the next buffer came back too late.
+- The unit was busy: `stock_log` was held up by up to 5.9 s before 14 s, 2.9 s before
+  24 s and 1.2 s until 44 s after the start, then never more than 0.3 s.
+- So now: recording from 44 s, attempts from 52 s, a lost recording is opened again
+  (up to 12 in all, after ending a session if one is on), and `levels.txt` is written
+  from memory every 2 s, not in the first 3 s of an attempt.

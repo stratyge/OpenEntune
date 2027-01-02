@@ -5,15 +5,15 @@
  * Records through the same path as a CarPlay call (MicCaptureService) and
  * writes only the loudness, never the sound itself.
  *
- *   mic_test <log file>         the test, 95 s
+ *   mic_test <log file>         the test, 118 s
  *   mic_test <log file> close   only ends the voice session (after a crash)
  *
  * PARKED ONLY.  Four times, 15 s apart: it sends "start voice" 85 A4 C6 on the
  * vehicle network (AVC-LAN) with the silencing of the music set to 0, asks
  * kingdom.exe to start the sound part of its voice command, and after 8 s asks
  * it to end the session.  The time between the first two differs (kGapMs).  The
- * first is at 36 s: stock_log, started just before, records the answers from
- * 30 s on.  See "mictest6" in docs/da01-notes.md.
+ * first is at 52 s: the unit is too busy before.  stock_log, started just
+ * before, records the answers from 30 to 120 s.  See "mictest6" in docs/da01-notes.md.
  *
  * Before each attempt it compares kingdom's code and the number of the
  * voice sound with the expected ones, by reading its memory; if anything
@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <thread>
 
 #include "acua_input.h"
@@ -301,18 +302,27 @@ Level takeLevel() {
 
 FILE *g_out = nullptr;
 
-/* The stick may be pulled at any time: the test goes on without it. */
+/* Kept in memory and written now and then: writing to the stick holds up the
+ * sound.  The stick may be pulled at any time; the test goes on without it. */
+std::string g_text;
 void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void note(const char *fmt, ...) {
+  char line[256];
   va_list ap;
   va_start(ap, fmt);
-  if (g_out != nullptr) {
-    vfprintf(g_out, fmt, ap);
-    fputc('\n', g_out);
+  vsnprintf(line, sizeof line, fmt, ap);
+  va_end(ap);
+  g_text += line;
+  g_text += '\n';
+}
+
+void writeNotes() {
+  if (g_out != nullptr && !g_text.empty()) {
+    fwrite(g_text.data(), 1, g_text.size(), g_out);
     fflush(g_out);
     fsync(fileno(g_out));
   }
-  va_end(ap);
+  g_text.clear();
 }
 
 /* false: asked to stop */
@@ -352,7 +362,9 @@ bool endSession() {
   return sent && !soundNow();
 }
 
-constexpr int kFrom = 28, kFirstAt = 36, kEvery = 15, kHoldFor = 8, kTo = 95;
+constexpr int kFrom = 44, kFirstAt = 52, kEvery = 15, kHoldFor = 8, kTo = 118;
+constexpr int kLastAt = 108; /* no attempt after this */
+constexpr int kMaxOpen = 12; /* recordings */
 /* "Start voice" to the hold; the microphone follows after 900 to 1,300. */
 constexpr int kGapMs[] = {500, 250, 0, 750};
 constexpr int kAttempts = sizeof kGapMs / sizeof kGapMs[0];
@@ -393,6 +405,7 @@ int main(int argc, char **argv) {
   if (g_quit || !mic.start(onFrame, &status)) {
     note("== %.1f s: the recording did not open (status %d), nothing sent",
          now(), status);
+    writeNotes();
     return closeOnly ? 3 : 1;
   }
   if (closeOnly) {
@@ -400,6 +413,7 @@ int main(int argc, char **argv) {
     note("== close: %s", differs ? differs : "ending the session");
     const bool over = differs == nullptr && endSession();
     mic.stop();
+    writeNotes();
     return over ? 0 : 3;
   }
   note("== %.1f s: recording, number %u", now(), mic.recordingId());
@@ -407,8 +421,8 @@ int main(int argc, char **argv) {
   unsigned shown = 0, sessionsShown = 0;
   int still = 0;
   bool sent = false, heard = false, ended = true;
-  int attempt = 0;
-  Clock::time_point endAt;
+  int attempt = 0, opened = 1;
+  Clock::time_point endAt, readyAt = Clock::now(), writeAt;
   uint32_t unit = kNoUnit;
   const char *why = "finished";
   for (auto next = Clock::now() + tick; next <= at(kTo); next += tick) {
@@ -441,12 +455,38 @@ int main(int argc, char **argv) {
          l.samples ? 100 * l.nonzero / l.samples : 0, (int)unit);
     still = l.frames == 0 ? still + 1 : 0;
     if (mic.lost() || still >= 4) {
-      why = "the recording was ended from outside";
-      break;
+      /* A busy unit does this: all buffers are used up at once. */
+      note("== %.1f s: the recording ended", now());
+      if (!ended) {
+        note("== %.2f s: ending the session", now());
+        ended = endSession();
+        if (!ended) break;
+      }
+      mic.stop();
+      bool open = false;
+      while (!open && !g_quit && opened < kMaxOpen && Clock::now() < at(kTo)) {
+        waitUntil(Clock::now() + tick);
+        ++opened;
+        open = mic.start(onFrame, &status);
+      }
+      if (!open) {
+        why = "the recording does not stay open";
+        break;
+      }
+      note("== %.1f s: recording, number %u", now(), mic.recordingId());
+      still = 0;
+      next = Clock::now();
+      readyAt = next + 4 * tick;
+      continue;
     }
     const auto t = Clock::now();
-    if (ended && attempt < kAttempts &&
-        t >= at(kFirstAt + attempt * kEvery)) {
+    /* Not in the seconds that matter most. */
+    if (t >= writeAt && (ended || t >= endAt - 10 * tick)) {
+      writeNotes();
+      writeAt = t + 4 * tick;
+    }
+    if (ended && attempt < kAttempts && l.frames != 0 && t >= readyAt &&
+        t >= at(kFirstAt + attempt * kEvery) && t < at(kLastAt)) {
       const char *differs = checkKingdom();
       if (differs == nullptr && soundNow())
         differs = "the microphone was on already";
@@ -462,6 +502,7 @@ int main(int argc, char **argv) {
       }
       const int gap = kGapMs[attempt++];
       note("== attempt %d, %d ms", attempt, gap);
+      writeNotes();
       sent = true; /* before sending: every way out must end the session */
       ended = false;
       const double s = now();
@@ -474,7 +515,6 @@ int main(int argc, char **argv) {
         why = "\"start voice\" could not be sent";
         break;
       }
-      /* Nothing is written in between: the stick may be slow. */
       const bool go = waitUntil(hold);
       const bool early = soundNow();
       const double s2 = now();
@@ -495,6 +535,7 @@ int main(int argc, char **argv) {
       ended = endSession();
       if (!ended) break;
       next = Clock::now(); /* that may have taken seconds */
+      readyAt = next + 8 * tick;
     }
   }
   if (!ended) {
@@ -504,6 +545,7 @@ int main(int argc, char **argv) {
   mic.stop();
   note("== %.1f s: %s; sound heard: %s%s", now(), why, heard ? "YES" : "no",
        ended ? "" : "; THE SESSION DID NOT END");
+  writeNotes();
   if (g_out != nullptr) fclose(g_out);
   return !ended ? 3 : sent ? 0 : 1;
 }

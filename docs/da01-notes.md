@@ -521,7 +521,7 @@ left out. Replies to us are marked <.
   (not posted). The server does not check who sends, and a failed transmission is
   only logged.
 
-## Microphone test without CarPlay (mictest1, not run on the unit yet)
+## Microphone test without CarPlay (mictest1, run 2027-01-01)
 
 Every silent recording so far was made during a CarPlay call. `mic_test`
 (`targets/entune-2.0/platform/mic_test.cpp`) records through the same path with
@@ -533,6 +533,23 @@ the sound: plain 5 to 120 s, echo cancelling 120 to 180 s, closed 180 to 300 s
 - Silent first, sound after the voice command: the stock system opens it and
   leaves it open.
 - Silent throughout: it is open only while the stock system uses it.
+
+Result: **silent throughout**, without CarPlay or anything else of ours running.
+
+- Echo cancelling, 121 to 172 s: 50 frames/s, peak 1, as in the CarPlay calls. So
+  CarPlay is not what silences it.
+- Plain, before and after the voice command: peak 0, every sample zero, but only
+  1.2 and 1.7 s of sound were measured. A live microphone gives noise even if
+  nobody speaks, so the stock system had very likely not left it open.
+- Not recorded while the voice command itself ran (closed then, on purpose). The log
+  does not show whether the command was given.
+- **The recordings broke off** because of the test, not the unit. Exactly 20 frames
+  came after the first failed `VoiceIn_AddBuffer` each time, the number of buffers:
+  the process was held up for over 0.4 s, all buffers were full, and `Sound.exe`
+  dropped the list (-7 is "No InputList"). Likely because mic_test ran at priority
+  21, next to the navigation thread. `mic_capture.cpp` does not start again after
+  such a break, only when no frame came at all. Not seen in CarPlay calls. Fix it
+  before the microphone is of use, or before another test.
 
 ## Video lag: where it comes from, and phonetest16
 

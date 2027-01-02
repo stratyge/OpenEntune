@@ -1,30 +1,39 @@
 /*
- * mic_test - does Toyota's "start voice" message switch the microphone on?
+ * mic_test - can Toyota's own software hold the microphone on for us?
  *
  * Records through the same path as a CarPlay call (MicCaptureService) and
  * writes only the loudness, never the sound itself.
  *
- *   mic_test <log file>         the test, 58 s
- *   mic_test <log file> close   only sends "stop voice" (after a crash)
+ *   mic_test <log file>         the test, 50 s
+ *   mic_test <log file> close   only ends the voice session (after a crash)
  *
- * THIS SENDS ON THE VEHICLE NETWORK (AVC-LAN): at most two times 85 A4 C6, the
- * message kingdom.exe sends when the voice button is pressed, each followed by
- * 85 A4 C7, the one it sends at the end.  Parked only.  See "mictest3" in
- * docs/da01-notes.md.  The first goes out only if the microphone was silent
- * until then, the second only if the first one brought sound.  Every way out
- * sends the stop message if a start was sent.
+ * PARKED ONLY.  It asks kingdom.exe to start the sound part of its voice
+ * command (12 s), sends "start voice" 85 A4 C6 once more on the vehicle network
+ * (AVC-LAN) with the silencing of the music set to 0 (27 s), and asks kingdom
+ * to end the session (42 s).  See "mictest4" in docs/da01-notes.md.
+ *
+ * Before the first message it compares kingdom's code and the number of the
+ * voice sound with the expected ones, by reading its memory; if anything
+ * differs nothing is sent.  Every way out ends the session if it was asked for.
  *
  * MIC_TEST_SCALE divides the times for tests.
  */
 #include "mic_capture.h"
 
 #include <dlfcn.h>
+#ifdef __QNX__
+#include <devctl.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/procfs.h>
+#endif
 #include <signal.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -52,6 +61,47 @@ bool acuaGotfixApply(void *handle, unsigned base) {
 }
 }  // namespace openentune
 
+/* Reads the memory of kingdom.exe, never writes. */
+#ifdef __QNX__
+static int openKingdom() {
+  DIR *dir = opendir("/proc");
+  if (dir == nullptr) return -1;
+  int found = -1;
+  while (struct dirent *e = readdir(dir)) {
+    const int pid = atoi(e->d_name);
+    if (pid <= 1) continue;
+    char path[32];
+    snprintf(path, sizeof path, "/proc/%d/as", pid);
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0) continue;
+    union {
+      procfs_debuginfo info;
+      char room[sizeof(procfs_debuginfo) + 256];
+    } map;
+    memset(&map, 0, sizeof map);
+    if (devctl(fd, DCMD_PROC_MAPDEBUG_BASE, &map, sizeof map - 1, nullptr) ==
+        0) {
+      const char *slash = strrchr(map.info.path, '/');
+      if (strcmp(slash ? slash + 1 : map.info.path, "kingdom.exe") == 0) {
+        found = fd;
+        break;
+      }
+    }
+    close(fd);
+  }
+  closedir(dir);
+  return found;
+}
+
+static bool kingdomWord(uint32_t address, uint32_t *value) {
+  static const int fd = openKingdom();
+  return fd >= 0 && lseek(fd, (off_t)address, SEEK_SET) != (off_t)-1 &&
+         read(fd, value, sizeof *value) == (ssize_t)sizeof *value;
+}
+#else
+bool kingdomWord(uint32_t address, uint32_t *value); /* in the host test */
+#endif
+
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -67,31 +117,88 @@ struct LanMessage {
 };
 static_assert(sizeof(LanMessage) == 0x104, "layout of AvcLan_Transmission");
 
+/* FRM_apl_sndmsg (0x10b870) from one part of kingdom to another. */
+struct KingdomMessage {
+  uint8_t header[8];
+  uint16_t kind, length;
+  uint32_t zero;
+  uint16_t from, to;
+  uint32_t event, zero2[3];
+  uint16_t from2, zero3;
+  uint32_t view, sound;
+  uint8_t flag, rest[0x1df];
+};
+static_assert(sizeof(KingdomMessage) == 0x210, "what kingdom receives");
+static_assert(offsetof(KingdomMessage, from2) == 0x24 &&
+                  offsetof(KingdomMessage, view) == 0x28,
+              "places in FRM_apl_sndmsg");
+
+constexpr uint32_t kVoiceSound = 0x82330000;
+constexpr uint32_t kVoiceUnit = 0x118c204; /* -1: no voice session */
+constexpr uint32_t kNoUnit = 0xffffffff;
+
+/* The program these addresses and numbers were read from? */
+const char *checkKingdom() {
+  static const struct {
+    uint32_t address, value;
+  } expected[] = {
+      {0x8800e0, 0xe92d41f0}, {0x8800e4, 0xe24ddb02}, /* PUG_invokeFeature */
+      {0x87fe34, 0xe92d41f0}, {0x87fe38, 0xe24ddb02}, /* ..terminateFeature */
+      {0x10bb10, 0xe92d4070}, {0x10bb14, 0xe24ddf86}, /* receives messages */
+      {0xff5f68, 0xfb360},    {0xff5f70, 0x87d8b8},   /* event, handler */
+      {0xff5f88, 0xfb32e},    {0xff5f90, 0x87d894},
+  };
+  uint32_t v;
+  for (const auto &e : expected) {
+    if (!kingdomWord(e.address, &v)) return "kingdom.exe could not be read";
+    if (v != e.value) return "another version of kingdom.exe";
+  }
+  /* Where the voice recogniser keeps the number of its sound. */
+  if (!kingdomWord(0x1366a08, &v) || v != kVoiceSound)
+    return "the voice sound has another number";
+  return nullptr;
+}
+
+enum Request { kNothing, kHold, kMusic, kEnd };
+
 /* Once the microphone has been opened the library is loaded and repaired. */
-int transmit(bool start) {
-  typedef int (*fn_send)(int mode, const LanMessage *message, int cycle);
-  static const uint8_t volume[] = {0x03, 0x7f, 0x40, 0x03, 0x01, 0x00};
+int transmit(Request what) {
   void *lib = dlopen("/fs/sd0/libacua.so", RTLD_NOW | RTLD_GLOBAL);
-  fn_send send =
-      lib != nullptr
-          ? reinterpret_cast<fn_send>(dlsym(lib, "AvcLan_Transmission"))
-          : nullptr;
-  if (send == nullptr) return -100;
-  LanMessage m;
-  memset(&m, 0, sizeof m);
-  m.from = 0x85;
-  m.to = 0xa4;
-  m.op = start ? 0xc6 : 0xc7;
-  if (start) {
+  if (lib == nullptr) return -100;
+  if (what == kMusic) {
+    typedef int (*fn_send)(int mode, const LanMessage *message, int cycle);
+    /* As kingdom's, but the second byte (silencing) is 00 and not 7F. */
+    static const uint8_t volume[] = {0x03, 0x00, 0x40, 0x03, 0x01, 0x00};
+    fn_send send =
+        reinterpret_cast<fn_send>(dlsym(lib, "AvcLan_Transmission"));
+    if (send == nullptr) return -100;
+    LanMessage m;
+    memset(&m, 0, sizeof m);
+    m.from = 0x85;
+    m.to = 0xa4;
+    m.op = 0xc6;
     m.length = sizeof volume;
     memcpy(m.data, volume, sizeof volume);
+    return send(0, &m, 0);
   }
-  return send(0, &m, 0);
+  typedef int (*fn_post)(unsigned short pno, unsigned short size, void *message,
+                         int zero);
+  fn_post post = reinterpret_cast<fn_post>(dlsym(lib, "_sys_SndMsg"));
+  if (post == nullptr) return -100;
+  KingdomMessage m;
+  memset(&m, 0, sizeof m);
+  m.kind = 0xff00;
+  m.length = 0x200;
+  m.from = m.from2 = 0xa9; /* the voice recogniser */
+  m.to = 0x34;
+  m.event = what == kHold ? 0xfb360 : 0xfb32e;
+  m.sound = kVoiceSound; /* view 0: no screen */
+  m.flag = what == kHold ? 0x01 : 0xff;
+  return post(0x1f0, sizeof m, &m, 0);
 }
 
 /* The recording's thread is the one registered with the message system, so it
  * sends, between two frames.  If no frames come the caller's thread does. */
-enum { kNothing, kStart, kStop };
 std::atomic<int> g_request{kNothing};
 std::atomic<int> g_result{0};
 std::atomic<bool> g_sent{false};
@@ -99,13 +206,13 @@ std::atomic<bool> g_sent{false};
 void serveRequest() {
   const int r = g_request.exchange(kNothing);
   if (r == kNothing) return;
-  g_result = transmit(r == kStart);
+  g_result = transmit(static_cast<Request>(r));
   g_sent = true;
 }
 
-int sendVoice(bool start) {
+int sendRequest(Request what) {
   g_sent = false;
-  g_request = start ? kStart : kStop;
+  g_request = what;
   for (int i = 0; i < 30 && !g_sent; ++i) usleep(10000);
   serveRequest();
   while (!g_sent) usleep(1000); /* taken by the other thread just now */
@@ -121,6 +228,7 @@ constexpr unsigned kMaxChanges = 200;
 Change g_changes[kMaxChanges];
 unsigned g_changeCount = 0; /* under g_levelMutex, like g_changes */
 bool g_sound = false;
+Clock::time_point g_lastFrame;
 
 struct Level {
   unsigned frames = 0, samples = 0, nonzero = 0;
@@ -144,6 +252,7 @@ void onFrame(const uint8_t *data, size_t bytes) {
     ++l.samples;
   }
   std::lock_guard<std::mutex> lock(g_levelMutex);
+  g_lastFrame = Clock::now();
   g_level.frames += l.frames;
   g_level.samples += l.samples;
   g_level.nonzero += l.nonzero;
@@ -188,8 +297,33 @@ bool waitUntil(Clock::time_point t) {
   return !g_quit;
 }
 
-constexpr int kFrom = 5, kTo = 58;
-constexpr int kStartAt[] = {15, 38}, kStopAt[] = {30, 50};
+/* false also if the recording stands still: then only kingdom can tell. */
+bool soundNow() {
+  std::lock_guard<std::mutex> lock(g_levelMutex);
+  return g_sound && Clock::now() - g_lastFrame < std::chrono::seconds(1);
+}
+
+/* Ends the session and looks whether kingdom did.  Ending twice is harmless:
+ * kingdom itself ends features that are not running. */
+bool endSession() {
+  bool sent = false;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const int r = sendRequest(kEnd);
+    uint32_t unit = 0;
+    bool over = false;
+    for (int i = 0; i < 30 && !over; ++i) {
+      usleep(100000);
+      over = kingdomWord(kVoiceUnit, &unit) && unit == kNoUnit && !soundNow();
+    }
+    note("== end sent, result %d; voice unit %d, microphone %s", r, (int)unit,
+         soundNow() ? "STILL ON" : "off");
+    if (r == 0 && over) return true;
+    sent = sent || r == 0;
+  }
+  return sent && !soundNow();
+}
+
+constexpr int kFrom = 5, kHoldAt = 12, kMusicAt = 27, kEndAt = 42, kTo = 50;
 
 }  // namespace
 
@@ -230,26 +364,18 @@ int main(int argc, char **argv) {
     return closeOnly ? 3 : 1;
   }
   if (closeOnly) {
-    const int r = sendVoice(false);
-    note("== close: \"stop voice\" sent, result %d", r);
+    const char *differs = checkKingdom();
+    note("== close: %s", differs ? differs : "ending the session");
+    const bool over = differs == nullptr && endSession();
     mic.stop();
-    return r == 0 ? 0 : 3;
+    return over ? 0 : 3;
   }
   note("== %.1f s: recording, number %u", now(), mic.recordingId());
 
-  bool started = false, heard = false;
-  int stopResult = 0;
-  const auto stopVoice = [&]() {
-    if (!started) return;
-    const double t = now();
-    stopResult = sendVoice(false);
-    if (stopResult != 0) stopResult = sendVoice(false);
-    started = false;
-    note("== %.2f s: \"stop voice\" sent, result %d", t, stopResult);
-  };
-
   unsigned shown = 0;
-  int round = 0, still = 0;
+  int still = 0;
+  bool held = false, heard = false, music = false, ended = true;
+  uint32_t unit = kNoUnit;
   const char *why = "finished";
   for (auto next = Clock::now() + tick; next <= at(kTo); next += tick) {
     if (!waitUntil(next)) {
@@ -269,36 +395,59 @@ int main(int argc, char **argv) {
       if (changes[shown].sound) heard = true;
     }
     const Level l = takeLevel();
-    note("%6.1f s  frames %3u  peak %5d  rms %7.1f  not zero %3u %%", now(),
-         l.frames, l.peak,
+    if (!kingdomWord(kVoiceUnit, &unit)) unit = 0xeeeeeeee;
+    note("%6.1f s  frames %3u  peak %5d  rms %7.1f  not zero %3u %%  unit %d",
+         now(), l.frames, l.peak,
          l.samples ? __builtin_sqrt(l.squares / l.samples) : 0.0,
-         l.samples ? 100 * l.nonzero / l.samples : 0);
+         l.samples ? 100 * l.nonzero / l.samples : 0, (int)unit);
     still = l.frames == 0 ? still + 1 : 0;
     if (mic.lost() || still >= 4) {
       why = "the recording was ended from outside";
       break;
     }
-    if (round < 2 && !started && Clock::now() >= at(kStartAt[round])) {
-      if (round == 0 && heard) {
-        why = "the microphone was on already, nothing sent";
+    const auto t = Clock::now();
+    if (!held && t >= at(kHoldAt)) {
+      const char *differs = checkKingdom();
+      if (differs == nullptr && heard) differs = "the microphone was on already";
+      if (differs == nullptr && unit != kNoUnit)
+        differs = "Toyota has a voice session of its own";
+      if (differs != nullptr) {
+        why = differs;
+        note("== nothing sent");
         break;
       }
-      if (round == 1 && !heard) {
-        why = "no sound after the first message, no second one sent";
+      held = true; /* before sending: every way out must end the session */
+      ended = false;
+      const double s = now();
+      const int r = sendRequest(kHold);
+      note("== %.2f s: asked kingdom to hold, result %d", s, r);
+      if (r != 0) {
+        why = "the request could not be sent";
         break;
       }
-      started = true; /* before sending: every way out must send the stop */
-      const double t = now();
-      const int r = sendVoice(true);
-      note("== %.2f s: \"start voice\" sent, result %d", t, r);
-    } else if (started && Clock::now() >= at(kStopAt[round])) {
-      stopVoice();
-      ++round;
+    } else if (held && !ended && !music && t >= at(kMusicAt)) {
+      if (!soundNow()) {
+        why = "the microphone is not held, music step left out";
+        break;
+      }
+      music = true;
+      const double s = now();
+      const int r = sendRequest(kMusic);
+      note("== %.2f s: \"start voice\" without silencing, result %d", s, r);
+    } else if (held && !ended && t >= at(kEndAt)) {
+      note("== %.2f s: ending the session", now());
+      ended = endSession();
+      if (!ended) break;
+      next = Clock::now(); /* that may have taken seconds */
     }
   }
-  stopVoice();
+  if (!ended) {
+    note("== %.2f s: ending the session", now());
+    ended = endSession();
+  }
   mic.stop();
-  note("== %.1f s: %s; sound heard: %s", now(), why, heard ? "YES" : "no");
+  note("== %.1f s: %s; sound heard: %s%s", now(), why, heard ? "YES" : "no",
+       ended ? "" : "; THE SESSION DID NOT END");
   if (g_out != nullptr) fclose(g_out);
-  return stopResult == 0 ? 0 : 3;
+  return !ended ? 3 : held ? 0 : 1;
 }

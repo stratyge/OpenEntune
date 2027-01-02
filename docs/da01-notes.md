@@ -875,3 +875,27 @@ Open points and risks:
 - The IDs were logged in one start only. They are given out at start, probably
   always in the same order.
 - What a real voice button, a call or a navigation prompt does meanwhile: not known.
+
+### mictest4 (built 2027-01-01, not run yet)
+
+Ty agreed to this one test: parked, FM on. `mic_test.cpp`:
+
+| At | What |
+|---|---|
+| 5 s | recording starts |
+| 12 s | event `0xfb360` to kingdom: view 0, sound `0x82330000` |
+| 27 s | `85 A4 C6 030040030100`: as kingdom's, silencing 00 instead of 7F; left out if the microphone is not on |
+| 42 s | event `0xfb32e` to kingdom, again if the microphone stays on |
+| 50 s | end |
+
+- Before sending it reads kingdom's memory (`/proc/<pid>/as`, read only): code at
+  `PUG_invokeFeature`, `PUG_terminateFeature` and the receive loop, the two event
+  handlers, the number of the voice sound (`0x1366a08`, set when the voice recogniser
+  registers it) and the active voice unit (`0x118c204`). If anything differs, or
+  the microphone is already on, nothing is sent.
+- `_sys_SndMsg` in `libacua.so` is at 0x66178. Kingdom itself sends the same 0x210
+  bytes between its tasks.
+- `levels.txt` has the active voice unit ("unit") next to each level. Hoped for: unit
+  not -1 and sound from about 14 s to 42 s; FM silent from 14 s, back from 28 s.
+- Kingdom has a message of its own for a change of volume during a session, `AC` to
+  `A4` (0x8a378c). Not used here; the next thing to read if `C6` is not accepted.

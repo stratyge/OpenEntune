@@ -541,15 +541,31 @@ Result: **silent throughout**, without CarPlay or anything else of ours running.
 - Plain, before and after the voice command: peak 0, every sample zero, but only
   1.2 and 1.7 s of sound were measured. A live microphone gives noise even if
   nobody speaks, so the stock system had very likely not left it open.
-- Not recorded while the voice command itself ran (closed then, on purpose). The log
-  does not show whether the command was given.
-- **The recordings broke off** because of the test, not the unit. Exactly 20 frames
-  came after the first failed `VoiceIn_AddBuffer` each time, the number of buffers:
-  the process was held up for over 0.4 s, all buffers were full, and `Sound.exe`
-  dropped the list (-7 is "No InputList"). Likely because mic_test ran at priority
-  21, next to the navigation thread. `mic_capture.cpp` does not start again after
-  such a break, only when no frame came at all. Not seen in CarPlay calls. Fix it
-  before the microphone is of use, or before another test.
+- **`Sound.exe` has one recording at a time.** `VoiceIn_AddBuffer` with type 0 makes
+  a new list and deletes the current one (`CCaptureManager::addbuffer`), and all
+  programs share 20 buffers. Each recording gets the next number.
+- So Toyota's voice command took the microphone from us at about 172 s, during the
+  echo cancelling step: our last buffers came back at 175 s, adding one failed with
+  -6 (no free buffer), and our next recording was number 5 after 2. Numbers 3 and 4
+  were not ours. That step therefore ended too early to hear the voice command.
+- The two plain steps broke off with -7 (no such list) and without a skipped
+  number before the next: our process was held up for over 0.4 s and all buffers
+  were full. Likely because mic_test ran at priority 21, next to the navigation
+  thread.
+
+`mic_capture.cpp` now notices both cases, adds no buffer to another program's
+recording and never stops one. openentuned still does not start again by itself.
+
+## Microphone during the voice command (mictest2, not run on the unit yet)
+
+Under 3 minutes, no fixed times. `mic_test` records from 5 s on. When the voice command
+takes the microphone, it takes it back 0.5 s later, while the command is still on,
+up to 9 recordings until 170 s. Toyota's voice command hears nothing from then on.
+
+- Sound in a recording marked "ANOTHER PROGRAM RECORDED BEFORE": the microphone is live
+  during the voice command and we can record it then. Look how long it stays so.
+- Only zeros there: the microphone does not reach us even then.
+- No recording so marked: the voice command was not used, or did not get that far.
 
 ## Video lag: where it comes from, and phonetest16
 

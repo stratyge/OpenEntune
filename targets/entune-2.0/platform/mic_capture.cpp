@@ -40,6 +40,11 @@ class SoundVoiceIn {
   bool startCapture(FrameCallback callback, bool ecnr = true);
   void stopCapture();
   void shutdown();
+  /* Sound.exe has one recording at a time: who opens one ends the other's.
+   * After that no frames come until the next startCapture(). */
+  bool lost() const { return lost_; }
+  /* Sound.exe counts up for each recording, whoever starts it. */
+  unsigned recordingId() const { return recordingId_; }
 
  private:
   static constexpr unsigned short kPno = 0x7f10;
@@ -127,9 +132,11 @@ class SoundVoiceIn {
   unsigned devId_ = 0;
   int curIndex_ = 0;
   bool ecnrEnabledByUs_ = false;
-  int addFailLogs_ = 0;
   int mismatchLogs_ = 0;
   unsigned long frames_ = 0;
+  std::chrono::steady_clock::time_point lastFrameAt_;
+  std::atomic<bool> lost_{false};
+  std::atomic<unsigned> recordingId_{0};
   std::chrono::steady_clock::time_point startedAt_;
   int silentRestarts_ = 0;
 };
@@ -491,8 +498,8 @@ bool SoundVoiceIn::doStartCapture() {
   listId_ = 0;
   curIndex_ = 0;
   frames_ = 0;
-  addFailLogs_ = 0;
   mismatchLogs_ = 0;
+  lost_ = false;
 
   for (int i = 0; i < kBufCount; ++i) {
     VinDesc desc;
@@ -526,6 +533,7 @@ bool SoundVoiceIn::doStartCapture() {
     return false;
   }
 
+  recordingId_ = listId_;
   startedAt_ = std::chrono::steady_clock::now();
   logi("microphone: Sound VoiceIn capture started (list=%u dev=%u, "
        "16 kHz mono s16, %dx%zu B, ECNR %s)",
@@ -554,7 +562,7 @@ void SoundVoiceIn::pollMessages(const FrameCallback &callback) {
       break;
     }
     unsigned short cmd = (unsigned short)(rbuf[8] | (rbuf[9] << 8));
-    if (cmd != 0xbe01u) {
+    if (cmd != 0xbe01u || lost_) {
       /* 0xbe02 / ECNR notices (0xdf01/0xdf02) are not PCM. */
       continue;
     }
@@ -573,6 +581,18 @@ void SoundVoiceIn::pollMessages(const FrameCallback &callback) {
       continue;
     }
     int idx = curIndex_;
+    /* All buffers hold 0.4 s.  After a longer gap they were full, or another
+     * program has opened a recording and they came back unused.  Either way the
+     * recording is over, and a buffer added now would go into the other's. */
+    const auto now = std::chrono::steady_clock::now();
+    if (frames_ > 0 &&
+        now - lastFrameAt_ > std::chrono::milliseconds(20 * kBufCount)) {
+      logf("microphone: Sound VoiceIn recording %u ended after a gap",
+           (unsigned)listId_);
+      lost_ = true;
+      continue;
+    }
+    lastFrameAt_ = now;
     if (callback) {
       callback(buffers_[idx], kBufBytes);
     }
@@ -584,12 +604,15 @@ void SoundVoiceIn::pollMessages(const FrameCallback &callback) {
     desc.reserved = 0;
     desc.buffer = buffers_[idx];
     desc.size = (unsigned)kBufBytes;
-    int r = add_(kPno, &desc, &listId_, &bufIds_[idx], devId_, kRate,
-                kFmtPacked, 0, 0);
-    if (r != 0) {
-      if (addFailLogs_++ < 3) {
-        logf("microphone: Sound VoiceIn re-add[%d] failed: %d", idx, r);
-      }
+    /* Not into listId_: it must stay ours, VoiceIn_Stop would end the other. */
+    unsigned short list = listId_;
+    int r = add_(kPno, &desc, &list, &bufIds_[idx], devId_, kRate, kFmtPacked,
+                 0, 0);
+    if (r != 0 || list != listId_) {
+      logf("microphone: Sound VoiceIn recording %u ended (re-add[%d] -> %d, "
+           "list %u)",
+           (unsigned)listId_, idx, r, (unsigned)list);
+      lost_ = true;
     }
     curIndex_ = (idx + 1) % kBufCount;
   }
@@ -622,6 +645,8 @@ class MicCapture {
     delete voiceIn_;
     voiceIn_ = nullptr;
   }
+
+  const SoundVoiceIn *voiceIn() const { return voiceIn_; }
 
   bool start(FrameCallback callback, int *status) {
     stop();
@@ -1103,6 +1128,11 @@ MicCaptureService::~MicCaptureService() { stop(); }
 
 bool MicCaptureService::start(FrameCallback callback, int *status) {
   return impl_->mic.start(std::move(callback), status);
+}
+
+bool MicCaptureService::lost() const { return impl_->mic.voiceIn()->lost(); }
+unsigned MicCaptureService::recordingId() const {
+  return impl_->mic.voiceIn()->recordingId();
 }
 
 void MicCaptureService::stop() { impl_->mic.stop(); }

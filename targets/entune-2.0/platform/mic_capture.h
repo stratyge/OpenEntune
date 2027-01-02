@@ -22,6 +22,11 @@ class MicCaptureService {
   bool start(FrameCallback callback, int *status);
   void stop();
 
+  // Recording through Sound.exe only: ended by another program or a stall, and
+  // the number Sound.exe gave it (it counts all recordings).
+  bool lost() const;
+  unsigned recordingId() const;
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

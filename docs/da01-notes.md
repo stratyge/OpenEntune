@@ -582,10 +582,7 @@ zero. Two voice commands; seven recordings, five of them taken back from Toyota.
   ends with `85 A4 C7` and `A4 85 D9`. So unit `A4` very likely passes the
   microphone to the SoC from its answer to `C6` until `C7`. This is from timing
   in two separate runs, not proven: that takes sending the message.
-- To try, **only with Ty's agreement, parked**: send `85 A4 C6 037F40030100`, about 2 s
-  later `85 A4 C8`, record, then `85 A4 C7` and `85 A4 C9`, also on every way out. We
-  cannot see the answers (never subscribe to AVC-LAN). Unknown: what `kingdom.exe`
-  makes of answers it did not ask for.
+- Tried next: mictest3, below.
 - Buffers can come back out of order when another program takes over, and one of ours
   still went into Toyota's recording each time. Treat the first mismatch as the end
   of ours (to fix in the next build).
@@ -793,3 +790,33 @@ selection + CPU flags) rather than a hardcoded second target — that's a
 design decision for the upstream maintainer, not something to presume here.
 The two build-script bug fixes above are generic and could be upstreamed
 independently of anything DA01-specific.
+
+## Sending "start voice" ourselves (mictest3, not run on the unit yet)
+
+Ty agreed on 2027-01-01 to send `85 A4 C6`/`C7`, parked. First, what `kingdom.exe`
+does with the answers (read from its code, not seen on the unit):
+
+- The answers from unit `A4` go to `PUG::VoC::VoiceRequestController`, which has the
+  states Idle, Standby, WaitForStart and WaitForStop. `D8` calls slot 6 of the
+  current state, `D9` slot 8.
+- **Idle does not ignore a `D8` it did not ask for**: it sends `C8` and, as no voice
+  unit is active (`0x118c204` is -1), at once `C7` (`0x8853ac`). On `D9` it sends
+  `C9` (`0x884fdc`). So kingdom should close our session by itself, also if our
+  program dies. We do not send `C8`/`C9`: kingdom does.
+- So the message alone probably opens the microphone only for a moment, until
+  kingdom's `C7`. That is enough to prove the switch. To keep it open, kingdom has
+  to believe in a voice session, or the music/phone source has to do it.
+- The data of `C6` are made from volumes (`0x8a4010`), so the test sends the bytes
+  seen in stock log 2.
+- `AvcLan_Transmission(0, msg, 0)` is exported by `libacua.so` (0x50844, the same code
+  as in kingdom). `msg` is 0x104 bytes: from, to, operation, 0, u16 length at 4, data
+  at 8. Result 0: handed to the LAN server.
+
+The test (`mic_test.cpp`): record from 5 s; `C6` at 15 s, `C7` at 30 s; if that brought
+sound, again at 38 and 50 s; ends at 58 s. Nothing is sent if the microphone was on
+before. A change between zero and sound is logged to 20 ms.
+
+- Sound shortly after `C6`: the message is the switch. How long it lasts says
+  whether kingdom closes it.
+- No sound: the switch is another message or needs voice to be the active source;
+  `50 12 53`, `50 12 52`, `12 01 45` and `12 01 60` come just before `C6`.

@@ -938,7 +938,7 @@ Result: **kingdom holds the microphone on, and ends it when told.** No reset, ex
   goes off after about 0.2 s, as in mictest3.
 - Same two messages as mictest4, other order. Built as mictest5, below.
 
-### mictest5 (built 2027-01-02, not run yet)
+### mictest5 (run 2027-01-02)
 
 Ty agreed to this one test: parked, FM on. `mic_test.cpp`:
 
@@ -957,3 +957,24 @@ Ty agreed to this one test: parked, FM on. `mic_test.cpp`:
 - Sound for 0.2 s only, or "TOO LATE": the `D8` came before kingdom was waiting; the gap
   must be shorter. Sound throughout but FM silent: `A4` goes by kingdom's `C6`, or does
   not take silencing 00 from `85`.
+
+Result: **the hold was not taken; microphone on for 0.3 s only.** No reset, exit 0.
+
+| At | Seen |
+|---|---|
+| 12.23 s | `C6` with silencing 00 sent, result 0 |
+| 12.74 s | hold event sent, result 0 |
+| 13.17 to 13.49 s | sound (peak 920), then zeros to the end; voice unit -1 throughout |
+
+- Ty heard a short dropout at about 13 s; FM played on otherwise. That says nothing
+  about silencing 00: there was no session after 13.5 s.
+- No change of kingdom's session was seen, but **nothing was read between 12.74 and
+  about 13.0 s**, so a request that was taken and dropped at once would not show.
+- Two explanations fit, this run cannot tell which:
+  1. Kingdom refused. While a command of its own is unanswered, Idle turns a request
+     down (0x884858, 0x88553c). A `C7` for our session would do that; Idle also sends
+     one on the status `A4 01 DB 85..` if no voice unit is active (0x8850c4).
+  2. Kingdom asked, and `A4` turned down its `C6` because ours was still starting.
+     WaitForStart then drops the request (0x885950, 0x885a00).
+- To tell them apart: the same two messages with kingdom's audio messages recorded as
+  in stock log 2, and the session read without a gap. Needs Ty's yes.

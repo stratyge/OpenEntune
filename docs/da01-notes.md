@@ -977,4 +977,26 @@ Result: **the hold was not taken; microphone on for 0.3 s only.** No reset, exit
   2. Kingdom asked, and `A4` turned down its `C6` because ours was still starting.
      WaitForStart then drops the request (0x885950, 0x885a00).
 - To tell them apart: the same two messages with kingdom's audio messages recorded as
-  in stock log 2, and the session read without a gap. Needs Ty's yes.
+  in stock log 2, and the session read without a gap. Built as mictest6, below.
+
+### mictest6 (built 2027-01-02, not run yet)
+
+Ty agreed to this one test: parked, FM on, 2 minutes. `stock_log <folder> 120 4000000`
+(the same program as in stock log 2) runs beside `mic_test`; the extra level is on from
+30 to 100 s. Four attempts with the two messages of mictest5, each ended after 8 s:
+
+| Start at | `C6` to hold |
+|---|---|
+| 36 s | 500 ms, as in mictest5 |
+| 51 s | 250 ms |
+| 66 s | 0 |
+| 81 s | 750 ms |
+
+- Before every attempt the same checks; if Toyota has a session or the microphone is
+  on, the test stops. It also stops if an end is not confirmed.
+- kingdom's session ("asked for", "active") is read every 5 to 10 ms into memory and
+  written later, so nothing is hidden by a slow stick.
+- To read in `changes.bin`, around each start: a `85 A4 C6 037F..` of kingdom's own
+  means it took the request; then the answer from `A4` (`D8`, `D9` or another). A
+  `85 A4 C7` before any such `C6` means it closed our session and refused.
+- `changes.bin` can hold private data: do not put it in the repository.

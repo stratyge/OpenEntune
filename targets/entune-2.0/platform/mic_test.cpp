@@ -5,16 +5,17 @@
  * Records through the same path as a CarPlay call (MicCaptureService) and
  * writes only the loudness, never the sound itself.
  *
- *   mic_test <log file>         the test, 40 s
+ *   mic_test <log file>         the test, 95 s
  *   mic_test <log file> close   only ends the voice session (after a crash)
  *
- * PARKED ONLY.  It sends "start voice" 85 A4 C6 on the vehicle network
- * (AVC-LAN) with the silencing of the music set to 0 (12 s), asks kingdom.exe
- * half a second later to start the sound part of its voice command, before the
- * answer to the first message is due, and asks kingdom to end the session
- * (32 s).  See "mictest5" in docs/da01-notes.md.
+ * PARKED ONLY.  Four times, 15 s apart: it sends "start voice" 85 A4 C6 on the
+ * vehicle network (AVC-LAN) with the silencing of the music set to 0, asks
+ * kingdom.exe to start the sound part of its voice command, and after 8 s asks
+ * it to end the session.  The time between the first two differs (kGapMs).  The
+ * first is at 36 s: stock_log, started just before, records the answers from
+ * 30 s on.  See "mictest6" in docs/da01-notes.md.
  *
- * Before the first message it compares kingdom's code and the number of the
+ * Before each attempt it compares kingdom's code and the number of the
  * voice sound with the expected ones, by reading its memory; if anything
  * differs nothing is sent.  Every way out ends the session if it was asked for.
  *
@@ -200,6 +201,26 @@ int transmit(Request what) {
   return post(0x1f0, sizeof m, &m, 0);
 }
 
+/* Changes of kingdom's voice session, kept in memory: a slow stick must not hide
+ * any.  Only the main thread uses this. */
+struct Session {
+  Clock::time_point at;
+  uint32_t pending, unit;
+};
+constexpr unsigned kMaxSessions = 400;
+Session g_sessions[kMaxSessions];
+unsigned g_sessionCount = 0;
+void watchSession() {
+  static uint32_t unit = kNoUnit, pending = kNoUnit;
+  uint32_t u, p;
+  if (!kingdomWord(kPendingUnit, &p) || !kingdomWord(kVoiceUnit, &u)) return;
+  if (u == unit && p == pending) return;
+  unit = u;
+  pending = p;
+  if (g_sessionCount < kMaxSessions)
+    g_sessions[g_sessionCount++] = {Clock::now(), p, u};
+}
+
 /* The recording's thread is the one registered with the message system, so it
  * sends, between two frames.  If no frames come the caller's thread does. */
 std::atomic<int> g_request{kNothing};
@@ -216,7 +237,10 @@ void serveRequest() {
 int sendRequest(Request what) {
   g_sent = false;
   g_request = what;
-  for (int i = 0; i < 30 && !g_sent; ++i) usleep(10000);
+  for (int i = 0; i < 60 && !g_sent; ++i) {
+    watchSession();
+    usleep(5000);
+  }
   serveRequest();
   while (!g_sent) usleep(1000); /* taken by the other thread just now */
   return g_result;
@@ -291,12 +315,12 @@ void note(const char *fmt, ...) {
   va_end(ap);
 }
 
-/* false: asked to stop.  With a function: calls it all the while. */
-bool waitUntil(Clock::time_point t, void (*watch)() = nullptr) {
+/* false: asked to stop */
+bool waitUntil(Clock::time_point t) {
   while (Clock::now() < t) {
     if (g_quit) return false;
-    if (watch != nullptr) watch();
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    watchSession();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   return !g_quit;
 }
@@ -317,6 +341,7 @@ bool endSession() {
     bool over = false;
     for (int i = 0; i < 30 && !over; ++i) {
       usleep(100000);
+      watchSession();
       over = kingdomWord(kVoiceUnit, &unit) && unit == kNoUnit && !soundNow();
     }
     note("== end sent, result %d; voice unit %d, microphone %s", r, (int)unit,
@@ -327,23 +352,10 @@ bool endSession() {
   return sent && !soundNow();
 }
 
-/* Notes when kingdom's voice session changes. */
-Clock::time_point g_begin;
-int g_scale = 1;
-void watchSession() {
-  static uint32_t unit = kNoUnit, pending = kNoUnit;
-  uint32_t u, p;
-  if (!kingdomWord(kVoiceUnit, &u) || !kingdomWord(kPendingUnit, &p)) return;
-  if (u == unit && p == pending) return;
-  unit = u;
-  pending = p;
-  note("   %.2f s: kingdom: asked for %d, active %d",
-       std::chrono::duration<double>(Clock::now() - g_begin).count() * g_scale,
-       (int)p, (int)u);
-}
-
-constexpr int kFrom = 5, kStartAt = 12, kEndAt = 32, kTo = 40;
-constexpr int kGapMs = 500; /* the answer takes 1,100 to 1,300 */
+constexpr int kFrom = 28, kFirstAt = 36, kEvery = 15, kHoldFor = 8, kTo = 95;
+/* "Start voice" to the hold; the microphone follows after 900 to 1,300. */
+constexpr int kGapMs[] = {500, 250, 0, 750};
+constexpr int kAttempts = sizeof kGapMs / sizeof kGapMs[0];
 
 }  // namespace
 
@@ -365,8 +377,6 @@ int main(int argc, char **argv) {
   const char *env = getenv("MIC_TEST_SCALE");
   const int scale = env != nullptr && atoi(env) > 0 ? atoi(env) : 1;
   const auto begin = Clock::now();
-  g_begin = begin;
-  g_scale = scale;
   const auto at = [&](int s) {
     return begin + std::chrono::milliseconds(s * 1000 / scale);
   };
@@ -394,13 +404,15 @@ int main(int argc, char **argv) {
   }
   note("== %.1f s: recording, number %u", now(), mic.recordingId());
 
-  unsigned shown = 0;
+  unsigned shown = 0, sessionsShown = 0;
   int still = 0;
   bool sent = false, heard = false, ended = true;
+  int attempt = 0;
+  Clock::time_point endAt;
   uint32_t unit = kNoUnit;
   const char *why = "finished";
   for (auto next = Clock::now() + tick; next <= at(kTo); next += tick) {
-    if (!waitUntil(next, watchSession)) {
+    if (!waitUntil(next)) {
       why = "stopped by a signal";
       break;
     }
@@ -416,6 +428,11 @@ int main(int argc, char **argv) {
            changes[shown].sound ? "SOUND" : "silent");
       if (changes[shown].sound) heard = true;
     }
+    for (; sessionsShown < g_sessionCount; ++sessionsShown) {
+      const Session &c = g_sessions[sessionsShown];
+      note("   %.2f s: kingdom: asked for %d, active %d", seconds(c.at),
+           (int)c.pending, (int)c.unit);
+    }
     const Level l = takeLevel();
     if (!kingdomWord(kVoiceUnit, &unit)) unit = 0xeeeeeeee;
     note("%6.1f s  frames %3u  peak %5d  rms %7.1f  not zero %3u %%  unit %d",
@@ -428,9 +445,11 @@ int main(int argc, char **argv) {
       break;
     }
     const auto t = Clock::now();
-    if (!sent && t >= at(kStartAt)) {
+    if (ended && attempt < kAttempts &&
+        t >= at(kFirstAt + attempt * kEvery)) {
       const char *differs = checkKingdom();
-      if (differs == nullptr && heard) differs = "the microphone was on already";
+      if (differs == nullptr && soundNow())
+        differs = "the microphone was on already";
       uint32_t pending = 0;
       if (differs == nullptr &&
           (unit != kNoUnit || !kingdomWord(kPendingUnit, &pending) ||
@@ -438,14 +457,17 @@ int main(int argc, char **argv) {
         differs = "Toyota has a voice session of its own";
       if (differs != nullptr) {
         why = differs;
-        note("== nothing sent");
+        note("== attempt %d: nothing sent", attempt + 1);
         break;
       }
+      const int gap = kGapMs[attempt++];
+      note("== attempt %d, %d ms", attempt, gap);
       sent = true; /* before sending: every way out must end the session */
       ended = false;
       const double s = now();
-      const auto hold =
-          Clock::now() + std::chrono::milliseconds(kGapMs / scale);
+      const auto start = Clock::now();
+      const auto hold = start + std::chrono::milliseconds(gap / scale);
+      endAt = start + std::chrono::milliseconds(kHoldFor * 1000 / scale);
       const int r = sendRequest(kStart);
       if (r != 0) {
         note("== %.2f s: \"start voice\" without silencing, result %d", s, r);
@@ -468,7 +490,7 @@ int main(int argc, char **argv) {
         why = "the request could not be sent";
         break;
       }
-    } else if (sent && !ended && t >= at(kEndAt)) {
+    } else if (!ended && t >= endAt) {
       note("== %.2f s: ending the session", now());
       ended = endSession();
       if (!ended) break;

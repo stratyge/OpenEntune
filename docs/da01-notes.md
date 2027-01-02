@@ -910,10 +910,30 @@ Result: **kingdom holds the microphone on, and ends it when told.** No reset, ex
 | 42.43 s | end event sent once; unit back to -1, zeros from 42.89 s |
 
 - 29 s without a gap. So a message from outside is accepted, and the end works.
-- The level is that of a quiet car (rms about 33; 41 in mictest2 when nobody spoke),
-  except for 26 to 27.5 s (peak 670). Speech in mictest2 had peaks of 1,000 to 7,600.
-  So speech during a held session is not shown yet.
-- **Open: whether `C6` with silencing 00 brought FM back.** Ty heard FM go silent and
-  come back, the moment is not known. The level does not rise after 27.77 s, which
-  hints that FM stayed silent until the end; not proof, the microphone unit may
-  take the car's own sound out.
+- Second run the same day, same times (hold 12.01 s, sound 13.12 s, end 42.64 s).
+  Ty said a loud word when FM stopped (peak 9992 at 13 to 14.5 s): **speech comes
+  through during a held session.** In quiet the rms is about 33.
+- **`C6` with silencing 00 during the session does not bring FM back.** FM was silent
+  for 30 s (Ty's count), until the end; no loud word recorded after 28.00 s.
+
+### Music during the session (read from kingdom.exe, nothing sent, 2027-01-02)
+
+- **`AC` is not the way.** It is `CmdChangeVoiceVolume` (0x8a378c) and has two data
+  bytes, the same flags and voice volume as bytes 4 and 5 of `C6`. No silencing.
+- Data of `C6` (0x8a4010): volume, silencing, `40`, flags, voice volume, 0. Volume and
+  silencing come from 0x100491c by the kind of the source (fifth byte of its
+  settings, 0x1004bfc, 0x3c bytes each): kind 1 `03 00`, kind 3 `03 7F`.
+- All sources with address `85` (0x22, 0x39, 0x3f) are kind 3. Kingdom never starts an
+  `85` session with silencing 00. Other addresses (`50`, `58`) do have kind 1; not
+  known if the microphone would open for those.
+- Ending and starting again during the hold fails: on `D9` Idle sends `C9`, sets the
+  voice unit to -1 and reports the sound as ended (0x884fdc). The next `D8` then gets
+  `C8` and `C7`.
+- **Candidate: our `C6` with silencing 00 first, the hold event shortly after.** `A4`
+  needs 1.1 to 1.3 s to answer. If kingdom is in WaitForStart by then, it takes the
+  `D8` as its own (0x8857d0 only compares the unit), sends `C8` and no `C7`. Its own
+  `C6` with 7F then reaches `A4` second, and a second `C6` had no effect in mictest4.
+- Not known: whether `A4` accepts 00 from `85`, and whether the first or the last `C6`
+  counts while it is still starting. If the `D8` comes too early, the microphone
+  goes off after about 0.2 s, as in mictest3.
+- Same two messages as mictest4, other order. Not built; needs Ty's yes.

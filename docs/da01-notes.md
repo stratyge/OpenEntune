@@ -836,3 +836,40 @@ Result: **`85 A4 C6` switches the microphone on**, both times.
 - To keep it on, kingdom must not send `C7`. Idle skips it if a voice unit is active
   (`0x118c204` is not -1). That is set inside kingdom when it starts a voice session
   of its own; how to ask for one from outside is not worked out.
+
+## Holding the microphone on (read from kingdom.exe, nothing sent, 2027-01-01)
+
+**There is a way on paper: ask kingdom to start the sound part of its own voice
+command.** Then its voice unit is active (`0x118c204`), `D8` is answered with `C8`
+only, and no `C7` follows until the feature is ended.
+
+- Screens and sounds are "features" with an ID. In stock log 2 the voice button is
+  `PUG:0000 0009 .. 80330000 82330000 01 01`: start view `0x80330000` and sound
+  `0x82330000`. `C6` goes out at once, and `0008 82330000 00` (granted) is logged with
+  the `D8`. The end is `000B .. 00000000 82330000 00000001`: end sound only, then `C7`.
+- `PUG_invokeFeature(view, sound, flag)` (0x8800e0) posts event `0xfb360`,
+  `PUG_terminateFeature` (0x87fe34) event `0xfb32e`, both to block 0x34 with 12 bytes:
+  u32 view, u32 sound, u8 flag. View 0 (no screen) is a normal case, e.g. in calls.
+- `FRM_apl_sndmsg` (0x10b870) sends blocks of kingdom to pno `0x1f0` with the ordinary
+  `_sys_SndMsg`: 0x210 bytes; at 8 u16 `0xff00`, at 0xa u16 0x200, at 0x10 the frame:
+  u16 from, u16 to (0x34), u32 event, u32 0, zeros, data at 0x18 of the frame. The
+  receive loop (0x10bb10) has no check of the sender. Not tried from outside.
+- The voice recogniser gets the "granted" too. Its handler (0x2535d4) only notes the
+  first one; to go on it needs a second one and a session of its own (state 2).
+  `GetVRPug` (0x252e70) clears the note before each real voice command.
+- Siri (Eyes Free) is not a way: its sound has address `61`, a source of its own.
+
+Open points and risks:
+
+- **The music is silenced.** The second data byte of `C6` is `7F`; the same value in the
+  status of `A4` makes kingdom pause the player (`notifyVRUnitNotice: pause`, 130.9 s,
+  `cancelPause` at the end). CarPlay plays on the music source, so the other
+  person would probably not be heard. An own `C6` with a smaller value while
+  kingdom holds the session might cure that; not known if `A4` accepts it.
+- A wrong message to kingdom could crash it, which restarts the unit.
+- If our program dies, kingdom keeps the session: the music stays silent until the
+  feature is ended or the unit restarts. A test needs an end message on every way
+  out and a second program that sends it after a crash.
+- The IDs were logged in one start only. They are given out at start, probably
+  always in the same order.
+- What a real voice button, a call or a navigation prompt does meanwhile: not known.

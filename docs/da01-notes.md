@@ -791,7 +791,7 @@ design decision for the upstream maintainer, not something to presume here.
 The two build-script bug fixes above are generic and could be upstreamed
 independently of anything DA01-specific.
 
-## Sending "start voice" ourselves (mictest3, not run on the unit yet)
+## Sending "start voice" ourselves (mictest3, run 2027-01-01)
 
 Ty agreed on 2027-01-01 to send `85 A4 C6`/`C7`, parked. First, what `kingdom.exe`
 does with the answers (read from its code, not seen on the unit):
@@ -820,3 +820,19 @@ before. A change between zero and sound is logged to 20 ms.
   whether kingdom closes it.
 - No sound: the switch is another message or needs voice to be the active source;
   `50 12 53`, `50 12 52`, `12 01 45` and `12 01 60` come just before `C6`.
+
+Result: **`85 A4 C6` switches the microphone on**, both times.
+
+| Sent | Sound in our recording | For about |
+|---|---|---|
+| `C6` at 15.66 s | 16.94 s, peak 2750 | 0.2 s |
+| `C6` at 38.66 s | 39.76 s, peak 146 | 0.15 s |
+
+- Zero in every other frame from 5 to 58 s. It went off long before our `C7` (30.3
+  and 50.1 s), as expected from kingdom's own `C7`; that message was not seen.
+- Sending works from our process: result 0, no crash, no subscription needed. No
+  preparation (`50 12`, `12 01`) is needed for the microphone.
+- Not usable as it is: sending `C6` again and again would give 0.2 s in every 1.3 s.
+- To keep it on, kingdom must not send `C7`. Idle skips it if a voice unit is active
+  (`0x118c204` is not -1). That is set inside kingdom when it starts a voice session
+  of its own; how to ask for one from outside is not worked out.

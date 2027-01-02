@@ -979,7 +979,7 @@ Result: **the hold was not taken; microphone on for 0.3 s only.** No reset, exit
 - To tell them apart: the same two messages with kingdom's audio messages recorded as
   in stock log 2, and the session read without a gap. Built as mictest6, below.
 
-### mictest6 (first run 2027-01-02 sent nothing; second version not run yet)
+### mictest6 (run 2027-01-02; the first run sent nothing)
 
 Ty agreed to this one test: parked, FM on, 2.5 minutes. `stock_log <folder> 140 4000000`
 (the same program as in stock log 2) runs beside `mic_test`; the extra level is on from
@@ -1011,3 +1011,26 @@ First run (attempts at 36 s and later): **nothing was sent.** The recording open
 - So now: recording from 44 s, attempts from 52 s, a lost recording is opened again
   (up to 12 in all, after ending a session if one is on), and `levels.txt` is written
   from memory every 2 s, not in the first 3 s of an attempt.
+
+Second run, all four attempts made, no reset, exit 0. **No hold, and now it is clear why:**
+
+| Gap | What kingdom recorded |
+|---|---|
+| 500, 250, 0 ms | kingdom takes the request and sends its own `85 A4 C6 037F..`; **`A4` refuses it with `A4 85 BF`** (kingdom has dropped the request 20 to 30 ms after asking), kingdom answers `AF`. About 0.5 to 1 s later the `D8` for our `C6`, then `C8` and `C7` |
+| 750 ms | the status `A4 01 DB 85..` came first, so kingdom sent `C7`; its later `C6` was refused (`3902`) |
+
+- So it was the second explanation: `A4` takes no second `C6` while one is starting. The
+  other order fails the same way (mictest4). No gap can work.
+- **`A4` does accept silencing 00 from `85`:** its status is `A401DB85 4003 00 0301..`, with
+  the voice command it is `4003 7F 0301..`. The microphone was on with it (0.2 to 0.3 s,
+  peak about 540) until kingdom's `C7`.
+- So what is needed is **kingdom's own `C6` with 00 in place of 7F**: one message, no race.
+- Kingdom has a place for that (read from its code, not tried). `0x8a2644` takes the four
+  bytes of `C6` from the proxy object (0x1492568) if the unit at +0x70 is the one that
+  starts: +0x74 volume, +0x75 silencing, +0x76 `40`, +0x77 last byte. This is at
+  0x14925d8 in writable memory, set once at start (0x886344) for unit 0x1e; only
+  0x8a2644 reads it. Expected there: `1e000000 037f1000`. With `39000000 03004000`
+  kingdom would send `85 A4 C6 030040030100` itself.
+- That means **writing 8 bytes into the memory of the running kingdom.exe**, for the
+  moment of the start, then back. RAM only, gone after a restart. A new kind of step:
+  needs Ty's yes. Unknown: whether the system lets us write there.

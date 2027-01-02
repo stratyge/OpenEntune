@@ -936,4 +936,24 @@ Result: **kingdom holds the microphone on, and ends it when told.** No reset, ex
 - Not known: whether `A4` accepts 00 from `85`, and whether the first or the last `C6`
   counts while it is still starting. If the `D8` comes too early, the microphone
   goes off after about 0.2 s, as in mictest3.
-- Same two messages as mictest4, other order. Not built; needs Ty's yes.
+- Same two messages as mictest4, other order. Built as mictest5, below.
+
+### mictest5 (built 2027-01-02, not run yet)
+
+Ty agreed to this one test: parked, FM on. `mic_test.cpp`:
+
+| At | What |
+|---|---|
+| 5 s | recording starts |
+| 12 s | `85 A4 C6 030040030100`: start voice, silencing 00 |
+| 12.5 s | event `0xfb360` to kingdom: view 0, sound `0x82330000` |
+| 32 s | event `0xfb32e` to kingdom, again if the microphone stays on |
+| 40 s | end |
+
+- Same checks before sending as mictest4; also nothing may be pending (`0x118c200`).
+- `levels.txt` notes each change of kingdom's session: "asked for" (`0x118c200`) and
+  "active" (`0x118c204`).
+- Hoped for: sound from about 13.3 to 32 s, active 57, FM playing throughout.
+- Sound for 0.2 s only, or "TOO LATE": the `D8` came before kingdom was waiting; the gap
+  must be shorter. Sound throughout but FM silent: `A4` goes by kingdom's `C6`, or does
+  not take silencing 00 from `85`.

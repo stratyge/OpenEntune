@@ -5,19 +5,20 @@
  * Records through the same path as a CarPlay call (MicCaptureService) and
  * writes only the loudness, never the sound itself.
  *
- *   mic_test <log file>         the test, 118 s
- *   mic_test <log file> close   only ends the voice session (after a crash)
+ *   mic_test <log file>         the test, 80 s
+ *   mic_test <log file> close   only puts the memory back and ends the voice
+ *                               session (after a crash)
  *
- * PARKED ONLY.  Four times, 15 s apart: it sends "start voice" 85 A4 C6 on the
- * vehicle network (AVC-LAN) with the silencing of the music set to 0, asks
- * kingdom.exe to start the sound part of its voice command, and after 8 s asks
- * it to end the session.  The time between the first two differs (kGapMs).  The
- * first is at 52 s: the unit is too busy before.  stock_log, started just
- * before, records the answers from 30 to 120 s.  See "mictest6" in docs/da01-notes.md.
+ * PARKED ONLY.  Once, at 52 s: it changes 8 bytes in the memory of the running
+ * kingdom.exe, so that its "start voice" message does not silence the music,
+ * asks it to start the sound part of its voice command, puts the 8 bytes back
+ * when the session is on (2 s at the latest) and ends the session after 20 s.
+ * It sends nothing on the vehicle network itself.  stock_log, started just
+ * before, records the answers.  See "mictest7" in docs/da01-notes.md.
  *
- * Before each attempt it compares kingdom's code and the number of the
- * voice sound with the expected ones, by reading its memory; if anything
- * differs nothing is sent.  Every way out ends the session if it was asked for.
+ * Before that it compares kingdom's code, the number of the voice sound and
+ * the 8 bytes with the expected ones; if anything differs nothing is changed
+ * or sent.  Every way out puts the bytes back and ends the session.
  *
  * MIC_TEST_SCALE divides the times for tests.
  */
@@ -65,8 +66,9 @@ bool acuaGotfixApply(void *handle, unsigned base) {
 }
 }  // namespace openentune
 
-/* Reads the memory of kingdom.exe, never writes. */
+/* The memory of kingdom.exe.  Only setOverride() writes. */
 #ifdef __QNX__
+static int g_kingdomPid = -1;
 static int openKingdom() {
   DIR *dir = opendir("/proc");
   if (dir == nullptr) return -1;
@@ -88,6 +90,7 @@ static int openKingdom() {
       const char *slash = strrchr(map.info.path, '/');
       if (strcmp(slash ? slash + 1 : map.info.path, "kingdom.exe") == 0) {
         found = fd;
+        g_kingdomPid = pid;
         break;
       }
     }
@@ -102,8 +105,23 @@ static bool kingdomWord(uint32_t address, uint32_t *value) {
   return fd >= 0 && lseek(fd, (off_t)address, SEEK_SET) != (off_t)-1 &&
          read(fd, value, sizeof *value) == (ssize_t)sizeof *value;
 }
+
+/* Open for writing only for the moment of the write. */
+static bool kingdomWrite(uint32_t address, uint32_t value) {
+  uint32_t probe;
+  if (!kingdomWord(address, &probe)) return false; /* also finds the pid */
+  char path[32];
+  snprintf(path, sizeof path, "/proc/%d/as", g_kingdomPid);
+  const int fd = open(path, O_RDWR);
+  if (fd < 0) return false;
+  const bool ok = lseek(fd, (off_t)address, SEEK_SET) != (off_t)-1 &&
+                  write(fd, &value, sizeof value) == (ssize_t)sizeof value;
+  close(fd);
+  return ok;
+}
 #else
 bool kingdomWord(uint32_t address, uint32_t *value); /* in the host test */
+bool kingdomWrite(uint32_t address, uint32_t value);
 #endif
 
 namespace {
@@ -112,14 +130,6 @@ using Clock = std::chrono::steady_clock;
 
 volatile sig_atomic_t g_quit = 0;
 void onSignal(int) { g_quit = 1; }
-
-/* As kingdom.exe fills it in (0x8889e8): from, to, operation, data. */
-struct LanMessage {
-  uint8_t from, to, op, unused;
-  uint16_t length, unused2;
-  uint8_t data[0xfc];
-};
-static_assert(sizeof(LanMessage) == 0x104, "layout of AvcLan_Transmission");
 
 /* FRM_apl_sndmsg (0x10b870) from one part of kingdom to another. */
 struct KingdomMessage {
@@ -152,6 +162,10 @@ const char *checkKingdom() {
       {0x10bb10, 0xe92d4070}, {0x10bb14, 0xe24ddf86}, /* receives messages */
       {0xff5f68, 0xfb360},    {0xff5f70, 0x87d8b8},   /* event, handler */
       {0xff5f88, 0xfb32e},    {0xff5f90, 0x87d894},
+      {0x8a264c, 0xe5903070}, {0x8a265c, 0xe1530001}, /* uses the override */
+      {0x8a26d4, 0xe5d03074}, {0x8a26dc, 0xe5d03075},
+      {0x8a26e4, 0xe5d03076}, {0x8a26ec, 0xe5d03077},
+      {0x1492568, 0x1001168},                         /* its object */
   };
   uint32_t v;
   for (const auto &e : expected) {
@@ -164,28 +178,48 @@ const char *checkKingdom() {
   return nullptr;
 }
 
-enum Request { kNothing, kStart, kHold, kEnd };
+/* For one unit kingdom takes four bytes of "start voice" (C6) from here and not
+ * from its table: volume, silencing, kind, last.  Set once when it starts, for
+ * unit 0x1e, to what the table says as well. */
+constexpr uint32_t kOverrideUnit = 0x14925d8, kOverrideBytes = 0x14925dc;
+constexpr uint32_t kTheirUnit = 0x1e, kTheirBytes = 0x00107f03; /* 03 7F 10 00 */
+constexpr uint32_t kOurUnit = 0x39, kOurBytes = 0x00400003;     /* 03 00 40 00 */
+
+bool overrideIs(uint32_t unit, uint32_t bytes) {
+  uint32_t u, b;
+  return kingdomWord(kOverrideUnit, &u) && kingdomWord(kOverrideBytes, &b) &&
+         u == unit && b == bytes;
+}
+
+/* No unit in between: kingdom must never see one unit with the other's bytes. */
+bool setOverride(uint32_t unit, uint32_t bytes) {
+  return kingdomWrite(kOverrideUnit, kNoUnit) &&
+         kingdomWrite(kOverrideBytes, bytes) &&
+         kingdomWrite(kOverrideUnit, unit) && overrideIs(unit, bytes);
+}
+
+/* Only over values this program can have left there. */
+bool restoreOverride() {
+  for (int i = 0; i < 5; ++i) {
+    if (i != 0) usleep(20000);
+    uint32_t u, b;
+    if (!kingdomWord(kOverrideUnit, &u) || !kingdomWord(kOverrideBytes, &b))
+      continue;
+    if (u == kTheirUnit && b == kTheirBytes) return true;
+    if ((u != kTheirUnit && u != kOurUnit && u != kNoUnit) ||
+        (b != kTheirBytes && b != kOurBytes))
+      return false;
+    if (setOverride(kTheirUnit, kTheirBytes)) return true;
+  }
+  return false;
+}
+
+enum Request { kNothing, kHold, kEnd };
 
 /* Once the microphone has been opened the library is loaded and repaired. */
 int transmit(Request what) {
   void *lib = dlopen("/fs/sd0/libacua.so", RTLD_NOW | RTLD_GLOBAL);
   if (lib == nullptr) return -100;
-  if (what == kStart) {
-    typedef int (*fn_send)(int mode, const LanMessage *message, int cycle);
-    /* As kingdom's, but the second byte (silencing) is 00 and not 7F. */
-    static const uint8_t volume[] = {0x03, 0x00, 0x40, 0x03, 0x01, 0x00};
-    fn_send send =
-        reinterpret_cast<fn_send>(dlsym(lib, "AvcLan_Transmission"));
-    if (send == nullptr) return -100;
-    LanMessage m;
-    memset(&m, 0, sizeof m);
-    m.from = 0x85;
-    m.to = 0xa4;
-    m.op = 0xc6;
-    m.length = sizeof volume;
-    memcpy(m.data, volume, sizeof volume);
-    return send(0, &m, 0);
-  }
   typedef int (*fn_post)(unsigned short pno, unsigned short size, void *message,
                          int zero);
   fn_post post = reinterpret_cast<fn_post>(dlsym(lib, "_sys_SndMsg"));
@@ -362,13 +396,9 @@ bool endSession() {
   return sent && !soundNow();
 }
 
-constexpr int kFrom = 44, kFirstAt = 52, kEvery = 15, kHoldFor = 8, kTo = 118;
-constexpr int kLastAt = 108; /* no attempt after this */
+constexpr int kFrom = 44, kFirstAt = 52, kHoldFor = 20, kTo = 80;
+constexpr int kLastAt = 58; /* no attempt after this */
 constexpr int kMaxOpen = 12; /* recordings */
-/* "Start voice" to the hold; the microphone follows after 900 to 1,300. */
-constexpr int kGapMs[] = {500, 250, 0, 750};
-constexpr int kAttempts = sizeof kGapMs / sizeof kGapMs[0];
-
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -402,6 +432,9 @@ int main(int argc, char **argv) {
   setenv("AA_MIC_ECNR", "0", 1);
   if (!closeOnly) waitUntil(at(kFrom));
   int status = 1;
+  /* First of all, and also if the recording does not open. */
+  const bool back =
+      !closeOnly || (checkKingdom() == nullptr && restoreOverride());
   if (g_quit || !mic.start(onFrame, &status)) {
     note("== %.1f s: the recording did not open (status %d), nothing sent",
          now(), status);
@@ -413,15 +446,16 @@ int main(int argc, char **argv) {
     note("== close: %s", differs ? differs : "ending the session");
     const bool over = differs == nullptr && endSession();
     mic.stop();
+    if (!back) note("== close: THE 8 BYTES ARE NOT BACK");
     writeNotes();
-    return over ? 0 : 3;
+    return over && back ? 0 : 3;
   }
   note("== %.1f s: recording, number %u", now(), mic.recordingId());
 
   unsigned shown = 0, sessionsShown = 0;
   int still = 0;
-  bool sent = false, heard = false, ended = true;
-  int attempt = 0, opened = 1;
+  bool sent = false, heard = false, ended = true, restored = true;
+  int opened = 1;
   Clock::time_point endAt, readyAt = Clock::now(), writeAt;
   uint32_t unit = kNoUnit;
   const char *why = "finished";
@@ -485,8 +519,8 @@ int main(int argc, char **argv) {
       writeNotes();
       writeAt = t + 4 * tick;
     }
-    if (ended && attempt < kAttempts && l.frames != 0 && t >= readyAt &&
-        t >= at(kFirstAt + attempt * kEvery) && t < at(kLastAt)) {
+    if (!sent && l.frames != 0 && t >= readyAt && t >= at(kFirstAt) &&
+        t < at(kLastAt)) {
       const char *differs = checkKingdom();
       if (differs == nullptr && soundNow())
         differs = "the microphone was on already";
@@ -495,47 +529,61 @@ int main(int argc, char **argv) {
           (unit != kNoUnit || !kingdomWord(kPendingUnit, &pending) ||
            pending != kNoUnit))
         differs = "Toyota has a voice session of its own";
+      if (differs == nullptr && !overrideIs(kTheirUnit, kTheirBytes)) {
+        uint32_t u = 0, b = 0;
+        kingdomWord(kOverrideUnit, &u);
+        kingdomWord(kOverrideBytes, &b);
+        note("== the 8 bytes are %08x %08x", (unsigned)u, (unsigned)b);
+        differs = "the 8 bytes are not the expected ones";
+      }
       if (differs != nullptr) {
         why = differs;
-        note("== attempt %d: nothing sent", attempt + 1);
+        note("== nothing changed, nothing sent");
         break;
       }
-      const int gap = kGapMs[attempt++];
-      note("== attempt %d, %d ms", attempt, gap);
+      note("== %.2f s: changing the 8 bytes", now());
       writeNotes();
+      const double s = now();
+      const bool changed = setOverride(kOurUnit, kOurBytes);
+      if (!changed || g_quit) {
+        restored = restoreOverride();
+        note("== %.2f s: %s; nothing sent", s,
+             changed ? "changed" : "the 8 bytes could not be changed");
+        why = changed ? "stopped by a signal" : "no write access";
+        break;
+      }
       sent = true; /* before sending: every way out must end the session */
       ended = false;
-      const double s = now();
       const auto start = Clock::now();
-      const auto hold = start + std::chrono::milliseconds(gap / scale);
       endAt = start + std::chrono::milliseconds(kHoldFor * 1000 / scale);
-      const int r = sendRequest(kStart);
-      if (r != 0) {
-        note("== %.2f s: \"start voice\" without silencing, result %d", s, r);
-        why = "\"start voice\" could not be sent";
-        break;
-      }
-      const bool go = waitUntil(hold);
-      const bool early = soundNow();
       const double s2 = now();
-      const int r2 = go ? sendRequest(kHold) : 0;
-      note("== %.2f s: \"start voice\" without silencing, result %d", s, r);
-      if (!go) {
-        why = "stopped by a signal";
+      const int r = sendRequest(kHold);
+      /* Kingdom reads the bytes when it sends; the session follows that. */
+      uint32_t active = kNoUnit;
+      while (r == 0 && active != kOurUnit && !g_quit &&
+             Clock::now() < start + std::chrono::seconds(2)) {
+        usleep(5000);
+        watchSession();
+        if (!kingdomWord(kVoiceUnit, &active)) active = kNoUnit;
+      }
+      const double s3 = now();
+      restored = restoreOverride();
+      note("== %.2f s: changed; %.2f s: asked kingdom to start, result %d", s,
+           s2, r);
+      note("== %.2f s: session %s; the 8 bytes are %s", s3,
+           active == kOurUnit ? "ON" : "not on",
+           restored ? "back" : "NOT BACK");
+      if (r != 0 || !restored) {
+        why = r != 0 ? "the request could not be sent"
+                     : "the 8 bytes could not be put back";
         break;
       }
-      note("== %.2f s: asked kingdom to hold, result %d%s", s2, r2,
-           early ? "; TOO LATE, microphone on before" : "");
-      if (r2 != 0) {
-        why = "the request could not be sent";
-        break;
-      }
+      next = Clock::now();
     } else if (!ended && t >= endAt) {
       note("== %.2f s: ending the session", now());
       ended = endSession();
       if (!ended) break;
       next = Clock::now(); /* that may have taken seconds */
-      readyAt = next + 8 * tick;
     }
   }
   if (!ended) {
@@ -543,9 +591,11 @@ int main(int argc, char **argv) {
     ended = endSession();
   }
   mic.stop();
-  note("== %.1f s: %s; sound heard: %s%s", now(), why, heard ? "YES" : "no",
-       ended ? "" : "; THE SESSION DID NOT END");
+  if (!restored) restored = restoreOverride();
+  note("== %.1f s: %s; sound heard: %s%s%s", now(), why, heard ? "YES" : "no",
+       ended ? "" : "; THE SESSION DID NOT END",
+       restored ? "" : "; THE 8 BYTES ARE NOT BACK");
   writeNotes();
   if (g_out != nullptr) fclose(g_out);
-  return !ended ? 3 : sent ? 0 : 1;
+  return !ended || !restored ? 3 : sent ? 0 : 1;
 }

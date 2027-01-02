@@ -1034,3 +1034,22 @@ Second run, all four attempts made, no reset, exit 0. **No hold, and now it is c
 - That means **writing 8 bytes into the memory of the running kingdom.exe**, for the
   moment of the start, then back. RAM only, gone after a restart. A new kind of step:
   needs Ty's yes. Unknown: whether the system lets us write there.
+
+### mictest7 (built 2027-01-02, not run yet; Ty said yes to the 8 bytes)
+
+FM on, parked, 2 minutes. `stock_log <folder> 110 4000000` records 30 to 90 s. One
+attempt at 52 s, and nothing is sent on AVC-LAN by us:
+
+1. Checks: kingdom's code (also 0x8a2644 and its object), the voice sound, no session of
+   Toyota's, and that the 8 bytes are `1e000000 037f1000`. Otherwise it stops, unchanged.
+2. Writes `39000000 03004000` through `/proc/<pid>/as`, unit last (`-1` in between), and
+   reads it back.
+3. Posts the hold event. Kingdom should send `85 A4 C6 030040030100`.
+4. Puts the 8 bytes back once the unit is active, after 2 s at the latest, and reads them
+   back. Ends the session after 20 s.
+
+- Every way out restores and ends. After a crash the launcher runs `mic_test .. close`,
+  which restores first. It overwrites only values mic_test can have left there.
+- If they stayed: Toyota's voice command would not silence the music until a restart.
+- The object is the only one of its class, and serves all units that go to `A4`.
+- `levels.txt`: `no write access` means the system refuses the write.

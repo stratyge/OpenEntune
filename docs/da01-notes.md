@@ -506,16 +506,17 @@ left out. Replies to us are marked <.
 
 - A call makes the phone (`6D`) the active source in place of the music (`DB`),
   at the amplifier (`74`) too. `nn` counts up.
-- **`85 A4 C6` is not a microphone switch** (first taken for one). In `kingdom.exe`
+- **`85 A4 C6`: see mictest2 below, which points to it after all.** In `kingdom.exe`
   it is sent only by `PUG::PXY::SSVolUnitProxy` (`pug_pxy_ssvolunit.cpp`, system
   sound volume) with a `CmdStartVoice`: room for the spoken prompt over the music,
   with its volume in the data. `C7` ends it, `C8`/`C9` go with the answers
-  `D8`/`D9`. So nothing was sent on the bus, and there is no reason to.
+  `D8`/`D9`. Because of that name it was ruled out as the microphone switch, too
+  early. Nothing has been sent on the bus.
 - The `50 12` messages go with the screen; they also come with the call screen.
 - `MicStart(true)` in the log (both calls and voice) only tells the part of
   kingdom that asked that it may use the microphone.
-- So for voice recognition **no message that opens the microphone was found** in
-  what kingdom logs. It records through the same `VoiceIn` device as we do.
+- No message named after the microphone was found in what kingdom logs. Voice
+  recognition records through the same `VoiceIn` device as we do.
 - How sending works, for the record: `AvcLan_Transmission(mode, msg, cycle)` posts
   message 0xab00 to the LAN server (pno 0x3ab) and returns 5 (over 0xfc bytes) or 1
   (not posted). The server does not check who sends, and a failed transmission is
@@ -556,7 +557,7 @@ Result: **silent throughout**, without CarPlay or anything else of ours running.
 `mic_capture.cpp` now notices both cases, adds no buffer to another program's
 recording and never stops one. openentuned still does not start again by itself.
 
-## Microphone during the voice command (mictest2, not run on the unit yet)
+## Microphone during the voice command (mictest2, run 2027-01-01)
 
 Under 3 minutes, no fixed times. `mic_test` records from 5 s on. When the voice command
 takes the microphone, it takes it back 0.5 s later, while the command is still on,
@@ -566,6 +567,28 @@ up to 9 recordings until 170 s. Toyota's voice command hears nothing from then o
   during the voice command and we can record it then. Look how long it stays so.
 - Only zeros there: the microphone does not reach us even then.
 - No recording so marked: the voice command was not used, or did not get that far.
+
+Result: **the microphone is live during the voice command, for whoever records**,
+with peaks up to 10,522 (plain, without echo cancelling). Outside it every sample is
+zero. Two voice commands; seven recordings, five of them taken back from Toyota.
+
+- Live from about 31.6 to 61.3 s and 76.1 to 125.5 s, across several recordings.
+- **It came on in our own first recording, about 2 s before Toyota opened one** (our
+  recording was ended about 33.5 s; second time about 2.3 s). So opening a
+  recording is not what switches it, and the input format is the same.
+- Stock log 2 has the same gap: `85 A4 C6` at 129.3 s, the answer `A4 85 D8` with a
+  changed status from `A4` (`A4 01 DB 8540037F0301000000`) at 130.9 s, and
+  Toyota's recording starts at 132.9 s, 2.0 s after the answer. The voice command
+  ends with `85 A4 C7` and `A4 85 D9`. So unit `A4` very likely passes the
+  microphone to the SoC from its answer to `C6` until `C7`. This is from timing
+  in two separate runs, not proven: that takes sending the message.
+- To try, **only with Ty's agreement, parked**: send `85 A4 C6 037F40030100`, about 2 s
+  later `85 A4 C8`, record, then `85 A4 C7` and `85 A4 C9`, also on every way out. We
+  cannot see the answers (never subscribe to AVC-LAN). Unknown: what `kingdom.exe`
+  makes of answers it did not ask for.
+- Buffers can come back out of order when another program takes over, and one of ours
+  still went into Toyota's recording each time. Treat the first mismatch as the end
+  of ours (to fix in the next build).
 
 ## Video lag: where it comes from, and phonetest16
 

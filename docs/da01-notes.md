@@ -876,7 +876,7 @@ Open points and risks:
   always in the same order.
 - What a real voice button, a call or a navigation prompt does meanwhile: not known.
 
-### mictest4 (built 2027-01-01, not run yet)
+### mictest4 (run 2027-01-02)
 
 Ty agreed to this one test: parked, FM on. `mic_test.cpp`:
 
@@ -899,3 +899,21 @@ Ty agreed to this one test: parked, FM on. `mic_test.cpp`:
   not -1 and sound from about 14 s to 42 s; FM silent from 14 s, back from 28 s.
 - Kingdom has a message of its own for a change of volume during a session, `AC` to
   `A4` (0x8a378c). Not used here; the next thing to read if `C6` is not accepted.
+
+Result: **kingdom holds the microphone on, and ends it when told.** No reset, exit 0.
+
+| At | Seen |
+|---|---|
+| 12.61 s | hold event sent, result 0 |
+| 13.70 s | microphone on, voice unit -1 -> 57 (1.1 s later) |
+| 27.77 s | `C6` with silencing 00 sent, result 0; microphone and unit unchanged |
+| 42.43 s | end event sent once; unit back to -1, zeros from 42.89 s |
+
+- 29 s without a gap. So a message from outside is accepted, and the end works.
+- The level is that of a quiet car (rms about 33; 41 in mictest2 when nobody spoke),
+  except for 26 to 27.5 s (peak 670). Speech in mictest2 had peaks of 1,000 to 7,600.
+  So speech during a held session is not shown yet.
+- **Open: whether `C6` with silencing 00 brought FM back.** Ty heard FM go silent and
+  come back, the moment is not known. The level does not rise after 27.77 s, which
+  hints that FM stayed silent until the end; not proof, the microphone unit may
+  take the car's own sound out.
